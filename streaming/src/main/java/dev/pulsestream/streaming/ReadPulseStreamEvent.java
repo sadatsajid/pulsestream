@@ -39,7 +39,11 @@ public final class ReadPulseStreamEvent {
 		var events = stream.process(new DecodePulseStreamEvents()).name("Decode PulseStream events");
 		var accepted = events.map(event -> "ACCEPTED " + event);
 		var rejected = events.getSideOutput(DecodePulseStreamEvents.REJECTED).map(reason -> "REJECTED " + reason);
-		try (var records = accepted.union(rejected).executeAndCollect("Decode PulseStream events")) {
+		var timedEvents = events.assignTimestampsAndWatermarks(ServiceErrorWindows.eventTime());
+		var windows = ServiceErrorWindows.count(timedEvents).name("Count service errors by minute");
+		var counts = windows.map(count -> "ERROR_COUNT " + count);
+		var lateErrors = windows.getSideOutput(ServiceErrorWindows.LATE_ERRORS).map(event -> "LATE_ERROR " + event);
+		try (var records = accepted.union(rejected, counts, lateErrors).executeAndCollect("Count PulseStream errors")) {
 			if (!records.hasNext()) {
 				throw new IllegalStateException("No event found at offset " + offset + " in " + partition);
 			}

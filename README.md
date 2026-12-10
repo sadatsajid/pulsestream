@@ -1,6 +1,6 @@
 # PulseStream
 
-PulseStream is a learning project for real-time incident detection. Spring Boot validates events and publishes them to Kafka. A local Flink job reads the Kafka log and decodes JSON into typed events.
+PulseStream is a learning project for real-time incident detection. Spring Boot validates events and publishes them to Kafka. A local Flink job decodes events and counts errors per service and minute.
 
 ## Run locally
 
@@ -122,4 +122,10 @@ To replay offsets `0` through `2` from a separate single-partition test topic na
   -Devent.offset=0 -Devent.end-offset=3 compile exec:exec
 ```
 
-Run the decoder tests with `./mvnw -f streaming/pom.xml test`.
+## Count errors by service and event minute
+
+The same Flink command also prints an `ERROR_COUNT` for each service and minute with at least one error. Flink uses `occurredAt` for UTC one-minute windows. The window starting at `12:00:00Z` includes `12:00:59.999Z`. An event at `12:01:00Z` starts the next window.
+
+The watermark lags behind the latest event timestamp Flink has observed by roughly ten seconds. Valid `INFO` and `WARN` events can move it forward. Only `ERROR` records contribute to the count, and out-of-order errors still count while their window is open. Errors arriving after their window closes appear as `LATE_ERROR`. The bounded replay closes any remaining windows when it finishes.
+
+Run the decoder and window tests with `./mvnw -f streaming/pom.xml test`.
