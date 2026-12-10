@@ -159,6 +159,8 @@ services:
     image: prom/prometheus:v3.16.0
     profiles: [flink]
     restart: unless-stopped
+    depends_on:
+      - alertmanager
     ports:
       - "127.0.0.1:${PULSESTREAM_PROMETHEUS_PORT:-9090}:9090"
     command:
@@ -169,6 +171,30 @@ services:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus-data:/prometheus
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    profiles: [flink]
+    restart: unless-stopped
+    depends_on:
+      - alert-webhook
+    ports:
+      - "127.0.0.1:${PULSESTREAM_ALERTMANAGER_PORT:-9093}:9093"
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+
+  alert-webhook:
+    image: mendhak/http-https-echo:42
+    profiles: [flink]
+    restart: unless-stopped
+    environment:
+      LOG_WITHOUT_NEWLINE: "true"
+      ECHO_BACK_TO_CLIENT: "false"
 
   kafka-lag-exporter:
     image: redpandadata/kminion:v2.6.3
@@ -188,4 +214,5 @@ volumes:
   flink-checkpoints:
   zookeeper-data:
   prometheus-data:
+  alertmanager-data:
   postgres-write-metrics:
