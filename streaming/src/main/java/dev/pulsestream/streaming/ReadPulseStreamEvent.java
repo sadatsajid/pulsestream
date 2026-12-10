@@ -40,10 +40,16 @@ public final class ReadPulseStreamEvent {
 		var accepted = events.map(event -> "ACCEPTED " + event);
 		var rejected = events.getSideOutput(DecodePulseStreamEvents.REJECTED).map(reason -> "REJECTED " + reason);
 		var timedEvents = events.assignTimestampsAndWatermarks(ServiceErrorWindows.eventTime());
-		var windows = ServiceErrorWindows.count(timedEvents).name("Count service errors by minute");
+		var uniqueEvents = timedEvents.keyBy(PulseStreamEvent::eventId)
+				.process(new DeduplicatePulseStreamEvents()).name("Deduplicate events by ID");
+		var duplicates = uniqueEvents.getSideOutput(DeduplicatePulseStreamEvents.DUPLICATES)
+				.map(event -> "DUPLICATE eventId=" + event.eventId());
+		var windows = ServiceErrorWindows.count(uniqueEvents).name("Count service errors by minute");
 		var counts = windows.map(count -> "ERROR_COUNT " + count);
-		var lateErrors = windows.getSideOutput(ServiceErrorWindows.LATE_ERRORS).map(event -> "LATE_ERROR " + event);
-		try (var records = accepted.union(rejected, counts, lateErrors).executeAndCollect("Count PulseStream errors")) {
+		var lateErrors = uniqueEvents.getSideOutput(ServiceErrorWindows.LATE_ERRORS)
+				.union(windows.getSideOutput(ServiceErrorWindows.LATE_ERRORS)).map(event -> "LATE_ERROR " + event);
+		try (var records = accepted.union(rejected, counts, duplicates, lateErrors)
+				.executeAndCollect("Count PulseStream errors")) {
 			if (!records.hasNext()) {
 				throw new IllegalStateException("No event found at offset " + offset + " in " + partition);
 			}

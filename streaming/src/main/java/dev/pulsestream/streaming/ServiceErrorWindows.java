@@ -17,6 +17,8 @@ import org.apache.flink.util.OutputTag;
 
 final class ServiceErrorWindows {
 
+	private static final Duration WINDOW_SIZE = Duration.ofMinutes(1);
+
 	static final OutputTag<PulseStreamEvent> LATE_ERRORS = new OutputTag<>(
 			"late-errors", TypeInformation.of(PulseStreamEvent.class));
 
@@ -32,9 +34,14 @@ final class ServiceErrorWindows {
 		return timedEvents
 				.filter(event -> event.level() == PulseStreamEvent.Level.ERROR)
 				.keyBy(PulseStreamEvent::service)
-				.window(TumblingEventTimeWindows.of(Duration.ofMinutes(1)))
+				.window(TumblingEventTimeWindows.of(WINDOW_SIZE))
 				.sideOutputLateData(LATE_ERRORS)
 				.aggregate(new CountErrors(), new AddWindowBounds());
+	}
+
+	static long windowCloseTimestamp(long eventTimestamp) {
+		long size = WINDOW_SIZE.toMillis();
+		return TimeWindow.getWindowStartWithOffset(eventTimestamp, 0, size) + size - 1;
 	}
 
 	private static final class CountErrors implements AggregateFunction<PulseStreamEvent, Long, Long> {

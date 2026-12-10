@@ -23,7 +23,7 @@ Expect HTTP `200` with `"status":"UP"` in the JSON response. Stop the server wit
 
 | Required field | Purpose |
 | --- | --- |
-| `eventId` | UUID for the original event. A producer must reuse it when retrying that event. |
+| `eventId` | UUID for the original event. A retry reuses this ID and the original event payload, including `occurredAt`. |
 | `service` | Nonblank identifier for the service that emitted the event. Incident rules will group events by it. |
 | `occurredAt` | ISO-8601 timestamp, such as `2026-01-01T12:00:15Z`. Incident windows will use the time the event occurred. |
 | `level` | `INFO`, `WARN`, or `ERROR`. The first incident rule will count only errors. |
@@ -128,4 +128,6 @@ The same Flink command also prints an `ERROR_COUNT` for each service and minute 
 
 The watermark lags behind the latest event timestamp Flink has observed by roughly ten seconds. Valid `INFO` and `WARN` events can move it forward. Only `ERROR` records contribute to the count, and out-of-order errors still count while their window is open. Errors arriving after their window closes appear as `LATE_ERROR`. The bounded replay closes any remaining windows when it finishes.
 
-Run the decoder and window tests with `./mvnw -f streaming/pom.xml test`.
+Before grouping errors by service, Flink keys the decoded events by `eventId`. The first occurrence of an ID in an open window proceeds to the count. Retries with that ID appear as `DUPLICATE`. An event-time timer clears the ID from state when its minute closes, and a later retry with the original timestamp appears as `LATE_ERROR` if it was an error. `ACCEPTED` means the record decoded successfully.
+
+Run the decoder, window, and deduplication tests with `./mvnw -f streaming/pom.xml test`.
