@@ -1,6 +1,6 @@
 # PulseStream
 
-PulseStream is a learning project for real-time incident detection. Spring Boot validates events and publishes them to Kafka. A local Flink job reads one event from the Kafka log.
+PulseStream is a learning project for real-time incident detection. Spring Boot validates events and publishes them to Kafka. A local Flink job reads the Kafka log and decodes JSON into typed events.
 
 ## Run locally
 
@@ -103,7 +103,7 @@ curl -i http://127.0.0.1:8080/events \
 
 The producer uses the `service` field as the Kafka key and sends the validated event as JSON. With `acks=all`, Kafka waits for all in-sync replicas to acknowledge the record. The local topic has one replica.
 
-## Read one event with Flink
+## Decode Kafka events with Flink
 
 Start Kafka and write an event using either publishing exercise above. From the repository root, run the Flink job with the offset to read. On a fresh topic, the first record has offset `0`:
 
@@ -111,4 +111,15 @@ Start Kafka and write an event using either publishing exercise above. From the 
 ./mvnw -f streaming/pom.xml -Devent.offset=0 compile exec:exec
 ```
 
-The job starts an embedded Flink MiniCluster. It reads partition `0` of `pulsestream.events.v1` on `localhost:9092`. The requested offset is inclusive and the next offset is exclusive. Expect one line of event JSON, then the job exits. This lets you rerun the same read independently of the producer.
+The job starts an embedded Flink MiniCluster and reads partition `0` of `pulsestream.events.v1` on `localhost:9092`. By default, it reads from the requested offset through the next offset, exclusive. This lets you rerun the same read independently of the producer.
+
+Flink converts valid records to `PulseStreamEvent` values with a `UUID` event ID, a service name, an `Instant` timestamp, and a level enum. Invalid records go to a side output with the rejection reason. The terminal prints `ACCEPTED` or `REJECTED` for each record. It combines the two streams for display, so the printed order can differ from the Kafka input order.
+
+To replay offsets `0` through `2` from a separate single-partition test topic named `pulsestream.decode-test`, write three records there and run:
+
+```sh
+./mvnw -f streaming/pom.xml -Devent.topic=pulsestream.decode-test \
+  -Devent.offset=0 -Devent.end-offset=3 compile exec:exec
+```
+
+Run the decoder tests with `./mvnw -f streaming/pom.xml test`.

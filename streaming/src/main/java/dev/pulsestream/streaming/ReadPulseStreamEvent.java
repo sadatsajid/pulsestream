@@ -13,48 +13,53 @@ import org.apache.kafka.common.TopicPartition;
 
 public final class ReadPulseStreamEvent {
 
-	private static final TopicPartition EVENTS = new TopicPartition("pulsestream.events.v1", 0);
-
 	private ReadPulseStreamEvent() {
 	}
 
 	public static void main(String[] args) throws Exception {
-		long offset = readOffset(args);
+		if (args.length != 3) {
+			throw new IllegalArgumentException("Expected a topic, start offset, and end offset");
+		}
+		var partition = new TopicPartition(args[0], 0);
+		long offset = readOffset(args[1], "event.offset");
+		long endOffset = "next".equals(args[2]) ? offset + 1 : readOffset(args[2], "event.end-offset");
+		if (endOffset <= offset) {
+			throw new IllegalArgumentException("-Devent.end-offset must be greater than -Devent.offset");
+		}
 		var source = KafkaSource.<String>builder()
 				.setBootstrapServers("localhost:9092")
-				.setPartitions(Set.of(EVENTS))
-				.setStartingOffsets(OffsetsInitializer.offsets(Map.of(EVENTS, offset), OffsetResetStrategy.NONE))
-				.setBounded(OffsetsInitializer.offsets(Map.of(EVENTS, offset + 1), OffsetResetStrategy.NONE))
+				.setPartitions(Set.of(partition))
+				.setStartingOffsets(OffsetsInitializer.offsets(Map.of(partition, offset), OffsetResetStrategy.NONE))
+				.setBounded(OffsetsInitializer.offsets(Map.of(partition, endOffset), OffsetResetStrategy.NONE))
 				.setValueOnlyDeserializer(new SimpleStringSchema())
 				.build();
 
 		var environment = StreamExecutionEnvironment.createLocalEnvironment(1);
 		var stream = environment.fromSource(source, WatermarkStrategy.noWatermarks(), "PulseStream Kafka events");
-		try (var records = stream.executeAndCollect("Read one PulseStream event")) {
+		var events = stream.process(new DecodePulseStreamEvents()).name("Decode PulseStream events");
+		var accepted = events.map(event -> "ACCEPTED " + event);
+		var rejected = events.getSideOutput(DecodePulseStreamEvents.REJECTED).map(reason -> "REJECTED " + reason);
+		try (var records = accepted.union(rejected).executeAndCollect("Decode PulseStream events")) {
 			if (!records.hasNext()) {
-				throw new IllegalStateException("No event found at offset " + offset + " in " + EVENTS);
+				throw new IllegalStateException("No event found at offset " + offset + " in " + partition);
 			}
-			String event = records.next();
-			if (records.hasNext()) {
-				throw new IllegalStateException("Expected one event at offset " + offset + " in " + EVENTS);
+			while (records.hasNext()) {
+				System.out.println(records.next());
 			}
-			System.out.println(event);
 		}
 	}
 
-	private static long readOffset(String[] args) {
-		if (args.length == 1) {
-			try {
-				long offset = Long.parseLong(args[0]);
-				if (offset >= 0 && offset < Long.MAX_VALUE) {
-					return offset;
-				}
-			}
-			catch (NumberFormatException ignored) {
-				// Report the Maven argument alongside the allowed offset range.
+	private static long readOffset(String value, String property) {
+		try {
+			long offset = Long.parseLong(value);
+			if (offset >= 0 && offset < Long.MAX_VALUE) {
+				return offset;
 			}
 		}
-		throw new IllegalArgumentException("Set -Devent.offset to a non-negative Kafka offset below " + Long.MAX_VALUE);
+		catch (NumberFormatException ignored) {
+			// Report the Maven argument alongside the allowed offset range.
+		}
+		throw new IllegalArgumentException("Set -D" + property + " to a non-negative Kafka offset below " + Long.MAX_VALUE);
 	}
 
 }
