@@ -8,7 +8,7 @@ import org.apache.flink.streaming.api.functions.ProcessFunction;
 import org.apache.flink.util.Collector;
 import org.apache.flink.util.OutputTag;
 
-final class DecodePulseStreamEvents extends ProcessFunction<String, PulseStreamEvent> {
+final class DecodePulseStreamEvents extends ProcessFunction<KafkaEventRecord, PulseStreamEvent> {
 
 	static final OutputTag<String> REJECTED = new OutputTag<>("rejected-events", Types.STRING);
 
@@ -23,10 +23,14 @@ final class DecodePulseStreamEvents extends ProcessFunction<String, PulseStreamE
 	}
 
 	@Override
-	public void processElement(String payload, Context context, Collector<PulseStreamEvent> output) {
+	public void processElement(KafkaEventRecord record, Context context, Collector<PulseStreamEvent> output) {
 		PulseStreamEvent event;
 		try {
-			event = decoder.decode(payload);
+			if (record.payload() == null) {
+				throw new IllegalArgumentException("Kafka record has no JSON value");
+			}
+			event = decoder.decode(record.payload());
+			EventTimestampPolicy.validate(event.occurredAt(), record.appendedAt());
 		}
 		catch (IllegalArgumentException failure) {
 			context.output(REJECTED, failure.getMessage());

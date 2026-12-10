@@ -52,10 +52,21 @@ docker compose up -d kafka
 topic=pulsestream.events.v1
 docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh \
   --bootstrap-server localhost:9092 --create --if-not-exists \
-  --topic "$topic" --partitions 1 --replication-factor 1
+  --topic "$topic" --partitions 1 --replication-factor 1 \
+  --config message.timestamp.type=LogAppendTime
 ```
 
 The broker listens on `localhost:9092` and stores its log in the named `kafka-data` volume. The broker and the KRaft controller share one process locally. This setup has no broker redundancy.
+
+If the topic already existed before timestamp validation was added, update it in place:
+
+```sh
+docker compose exec -T kafka /opt/kafka/bin/kafka-configs.sh \
+  --bootstrap-server localhost:9092 --entity-type topics --entity-name "$topic" \
+  --alter --add-config message.timestamp.type=LogAppendTime
+```
+
+Kafka stamps new records with broker append time. Existing records keep their original timestamp type. Flink rejects legacy `CreateTime` records, so publish a new event and use its offset to try the updated pipeline.
 
 Capture the next offset before you send a record. Use the service name as the Kafka key so that events from the same service can be routed to the same partition when we add partitions and keep their count fixed.
 
@@ -113,9 +124,11 @@ Start Kafka and write an event using either publishing exercise above. From the 
 
 The job starts an embedded Flink MiniCluster and reads partition `0` of `pulsestream.events.v1` on `localhost:9092`. By default, it reads from the requested offset through the next offset, exclusive. This lets you rerun the same read independently of the producer.
 
-Flink converts valid records to `PulseStreamEvent` values with a `UUID` event ID, a service name, an `Instant` timestamp, and a level enum. Invalid records go to a side output with the rejection reason. The terminal prints `ACCEPTED` or `REJECTED` for each record. It combines the two streams for display, so the printed order can differ from the Kafka input order.
+Flink converts valid records to `PulseStreamEvent` values with a `UUID` event ID, a service name, an `Instant` timestamp, and a level enum. Before assigning event time, it checks that `occurredAt` falls in UTC years 1970 through 9999 and is at most five seconds ahead of Kafka's broker append time. The same append time is available on replay, and older events are eligible for normal event-time processing.
 
-To replay offsets `0` through `2` from a separate single-partition test topic named `pulsestream.decode-test`, write three records there and run:
+Invalid records go to a side output with the rejection reason. The terminal prints `ACCEPTED` or `REJECTED` for each record. It combines the two streams for display, so the printed order can differ from the Kafka input order.
+
+To replay offsets `0` through `2` from a separate single-partition test topic named `pulsestream.decode-test`, create it with `message.timestamp.type=LogAppendTime`, write three records, and run:
 
 ```sh
 ./mvnw -f streaming/pom.xml -Devent.topic=pulsestream.decode-test \
@@ -128,7 +141,7 @@ The same Flink command also prints an `ERROR_COUNT` for each service and minute 
 
 The watermark lags behind the latest event timestamp Flink has observed by roughly ten seconds. Valid `INFO` and `WARN` events can move it forward. Only `ERROR` records contribute to the count, and out-of-order errors still count while their window is open. Errors arriving after their window closes appear as `LATE_ERROR`. The bounded replay closes any remaining windows when it finishes.
 
-Before grouping errors by service, Flink keys the decoded events by `eventId`. The first occurrence of an ID in an open window proceeds to the count. Retries with that ID appear as `DUPLICATE`. An event-time timer clears the ID from state when its minute closes, and a later retry with the original timestamp appears as `LATE_ERROR` if it was an error. `ACCEPTED` means the record decoded successfully.
+Before grouping errors by service, Flink keys the decoded events by `eventId`. The first occurrence of an ID in an open window proceeds to the count. Retries with that ID appear as `DUPLICATE`. An event-time timer clears the ID from state when its minute closes, and a later retry with the original timestamp appears as `LATE_ERROR` if it was an error. `ACCEPTED` means the record passed decoding and timestamp validation.
 
 ## Detect incidents
 
@@ -136,4 +149,4 @@ When a minute closes, Flink emits one `INCIDENT` for a service if its final coun
 
 The pair `(service, windowStart)` identifies the incident. The local job prints results to the terminal, so replaying the same Kafka offsets emits the same incident identity again.
 
-Run the decoder, window, deduplication, and incident tests with `./mvnw -f streaming/pom.xml test`.
+Run the decoder, timestamp, window, deduplication, and incident tests with `./mvnw -f streaming/pom.xml test`.

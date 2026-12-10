@@ -113,6 +113,46 @@ class ServiceErrorWindowsTests {
 				"LATE " + original.eventId()), Set.copyOf(actual));
 	}
 
+	@Test
+	void rejectsBadTimestampsBeforeTheyCanCloseAnotherServicesWindow() throws Exception {
+		var environment = StreamExecutionEnvironment.createLocalEnvironment(1);
+		environment.getConfig().setAutoWatermarkInterval(0);
+		var appendedAt = instant("12:00:05");
+		var decoded = environment.fromData(
+				kafkaRecord(event("payments-api", "2026-01-01T12:00:01Z", ERROR), appendedAt),
+				kafkaRecord(event("payments-api", "2026-01-01T12:00:02Z", ERROR), appendedAt),
+				kafkaRecord(event("payments-api", "2026-01-01T12:00:03Z", ERROR), appendedAt),
+				kafkaRecord(event("payments-api", "2026-01-01T12:00:04Z", ERROR), appendedAt),
+				kafkaRecord(event("inventory-api", "2026-01-01T12:10:00Z", INFO), appendedAt),
+				kafkaRecord(new PulseStreamEvent(UUID.randomUUID(), "inventory-api", Instant.MAX, ERROR), appendedAt),
+				kafkaRecord(event("payments-api", "2026-01-01T12:00:05Z", ERROR), appendedAt))
+				.process(new DecodePulseStreamEvents());
+		var unique = decoded.assignTimestampsAndWatermarks(watermarkAfterEachEvent())
+				.keyBy(PulseStreamEvent::eventId)
+				.process(new DeduplicatePulseStreamEvents());
+		var windows = ServiceErrorWindows.count(unique);
+		var incidents = ErrorIncidentRule.detect(windows).map(ServiceIncident::toString);
+		var rejected = decoded.getSideOutput(DecodePulseStreamEvents.REJECTED);
+		var late = unique.getSideOutput(ServiceErrorWindows.LATE_ERRORS)
+				.union(windows.getSideOutput(ServiceErrorWindows.LATE_ERRORS))
+				.map(event -> "LATE " + event.eventId());
+
+		var actual = collect(incidents.union(rejected, late));
+
+		assertEquals(3, actual.size());
+		assertEquals(Set.of(
+				new ServiceIncident("payments-api", instant("12:00:00"), instant("12:01:00"), 5).toString(),
+				"occurredAt is more than 5 seconds ahead of Kafka append time",
+				"occurredAt is outside the supported UTC range (1970 through 9999)"), Set.copyOf(actual));
+	}
+
+	private static KafkaEventRecord kafkaRecord(PulseStreamEvent event, Instant appendedAt) {
+		String json = """
+				{"eventId":"%s","service":"%s","occurredAt":"%s","level":"%s"}
+				""".formatted(event.eventId(), event.service(), event.occurredAt(), event.level());
+		return new KafkaEventRecord(json, appendedAt);
+	}
+
 	private static <T> List<T> collect(DataStream<T> stream) throws Exception {
 		var output = new ArrayList<T>();
 		try (var records = stream.executeAndCollect()) {

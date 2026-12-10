@@ -4,7 +4,6 @@ import java.util.Map;
 import java.util.Set;
 
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
-import org.apache.flink.api.common.serialization.SimpleStringSchema;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
@@ -26,12 +25,12 @@ public final class ReadPulseStreamEvent {
 		if (endOffset <= offset) {
 			throw new IllegalArgumentException("-Devent.end-offset must be greater than -Devent.offset");
 		}
-		var source = KafkaSource.<String>builder()
+		var source = KafkaSource.<KafkaEventRecord>builder()
 				.setBootstrapServers("localhost:9092")
 				.setPartitions(Set.of(partition))
 				.setStartingOffsets(OffsetsInitializer.offsets(Map.of(partition, offset), OffsetResetStrategy.NONE))
 				.setBounded(OffsetsInitializer.offsets(Map.of(partition, endOffset), OffsetResetStrategy.NONE))
-				.setValueOnlyDeserializer(new SimpleStringSchema())
+				.setDeserializer(new KafkaEventRecord.Deserializer())
 				.build();
 
 		var environment = StreamExecutionEnvironment.createLocalEnvironment(1);
