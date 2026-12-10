@@ -196,6 +196,25 @@ services:
       LOG_WITHOUT_NEWLINE: "true"
       ECHO_BACK_TO_CLIENT: "false"
 
+  grafana:
+    image: grafana/grafana:13.4.0
+    profiles: [flink]
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+    ports:
+      - "127.0.0.1:${PULSESTREAM_GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    volumes:
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+
   kafka-lag-exporter:
     image: redpandadata/kminion:v2.6.3
     profiles: [flink]
@@ -214,5 +233,6 @@ volumes:
   flink-checkpoints:
   zookeeper-data:
   prometheus-data:
+  grafana-data:
   alertmanager-data:
   postgres-write-metrics:

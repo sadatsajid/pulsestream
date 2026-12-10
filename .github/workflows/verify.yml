@@ -43,3 +43,5 @@ jobs:
         run: docker compose --profile flink run --rm --no-deps --entrypoint /bin/amtool alertmanager check-config /etc/alertmanager/alertmanager.yml
       - name: Verify firing and resolved webhook delivery
         run: python3 scripts/check-alert-delivery.py
+      - name: Verify the Grafana dashboard
+        run: python3 scripts/check-grafana-dashboard.py
