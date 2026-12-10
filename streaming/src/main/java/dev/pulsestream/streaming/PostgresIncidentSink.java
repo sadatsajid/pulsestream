@@ -6,6 +6,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.ZoneOffset;
+import java.util.Map;
 
 import org.apache.flink.api.connector.sink2.Sink;
 import org.apache.flink.api.connector.sink2.SinkWriter;
@@ -33,6 +34,12 @@ final class PostgresIncidentSink implements Sink<ServiceIncident> {
 		this.jdbcUrl = jdbcUrl;
 		this.username = username;
 		this.password = password;
+	}
+
+	static PostgresIncidentSink fromSettings(Map<String, String> settings, String defaultUrl) {
+		return new PostgresIncidentSink(settings.getOrDefault("PULSESTREAM_DB_URL", defaultUrl),
+				settings.getOrDefault("PULSESTREAM_DB_USER", "pulsestream"),
+				settings.getOrDefault("PULSESTREAM_DB_PASSWORD", "pulsestream"));
 	}
 
 	@Override

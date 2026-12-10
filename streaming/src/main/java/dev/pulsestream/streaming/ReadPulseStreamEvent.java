@@ -29,10 +29,7 @@ public final class ReadPulseStreamEvent {
 		var stream = environment.fromSource(source, WatermarkStrategy.noWatermarks(), "PulseStream Kafka events");
 		var pipeline = IncidentPipeline.process(stream);
 		pipeline.incidents()
-			.sinkTo(new PostgresIncidentSink(
-					settings.getOrDefault("PULSESTREAM_DB_URL", "jdbc:postgresql://localhost:55432/pulsestream"),
-					settings.getOrDefault("PULSESTREAM_DB_USER", "pulsestream"),
-					settings.getOrDefault("PULSESTREAM_DB_PASSWORD", "pulsestream")))
+			.sinkTo(PostgresIncidentSink.fromSettings(settings, "jdbc:postgresql://localhost:55432/pulsestream"))
 			.name("Store incidents in PostgreSQL");
 		var incidents = pipeline.incidents().map(incident -> "INCIDENT " + incident);
 		try (var records = pipeline.diagnostics().union(incidents).executeAndCollect("Detect PulseStream incidents")) {

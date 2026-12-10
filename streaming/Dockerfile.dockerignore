@@ -1,0 +1,10 @@
+**
+!.mvn/
+!.mvn/wrapper/
+!.mvn/wrapper/maven-wrapper.properties
+!mvnw
+!streaming/
+!streaming/pom.xml
+!streaming/src/
+!streaming/src/main/
+!streaming/src/main/**

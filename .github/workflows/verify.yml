@@ -31,4 +31,4 @@ jobs:
       - name: Verify Flink streaming
         run: ./mvnw -B -ntp -f streaming/pom.xml verify
       - name: Validate Docker Compose
-        run: docker compose config --quiet
+        run: docker compose --profile flink config --quiet

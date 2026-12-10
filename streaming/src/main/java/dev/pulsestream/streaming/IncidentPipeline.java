@@ -25,6 +25,16 @@ record IncidentPipeline(SingleOutputStreamOperator<PulseStreamEvent> events,
 			.build();
 	}
 
+	static KafkaSource<KafkaEventRecord> liveSource(String bootstrapServers, String topic, String groupId) {
+		return KafkaSource.<KafkaEventRecord>builder()
+			.setBootstrapServers(bootstrapServers)
+			.setTopics(topic)
+			.setGroupId(groupId)
+			.setStartingOffsets(OffsetsInitializer.earliest())
+			.setDeserializer(new KafkaEventRecord.Deserializer())
+			.build();
+	}
+
 	static IncidentPipeline process(DataStream<KafkaEventRecord> source) {
 		var events = source.process(new DecodePulseStreamEvents()).name("Decode PulseStream events");
 		var timedEvents = events.assignTimestampsAndWatermarks(ServiceErrorWindows.eventTime());
@@ -38,16 +48,19 @@ record IncidentPipeline(SingleOutputStreamOperator<PulseStreamEvent> events,
 
 	DataStream<String> diagnostics() {
 		var accepted = events.map(event -> "ACCEPTED " + event);
-		var rejected = events.getSideOutput(DecodePulseStreamEvents.REJECTED)
-			.map(event -> "REJECTED topic=%s partition=%d offset=%d reason=%s".formatted(event.topic(),
-					event.partition(), event.offset(), event.reason()));
 		var duplicates = uniqueEvents.getSideOutput(DeduplicatePulseStreamEvents.DUPLICATES)
 			.map(event -> "DUPLICATE eventId=" + event.eventId());
 		var counts = windows.map(count -> "ERROR_COUNT " + count);
 		var lateErrors = uniqueEvents.getSideOutput(ServiceErrorWindows.LATE_ERRORS)
 			.union(windows.getSideOutput(ServiceErrorWindows.LATE_ERRORS))
 			.map(event -> "LATE_ERROR " + event);
-		return accepted.union(rejected, counts, duplicates, lateErrors);
+		return accepted.union(rejections(), counts, duplicates, lateErrors);
+	}
+
+	DataStream<String> rejections() {
+		return events.getSideOutput(DecodePulseStreamEvents.REJECTED)
+			.map(event -> "REJECTED topic=%s partition=%d offset=%d reason=%s".formatted(event.topic(),
+					event.partition(), event.offset(), event.reason()));
 	}
 
 }

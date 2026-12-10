@@ -184,3 +184,21 @@ With Docker running, run the recovery drill against disposable Kafka and Postgre
 ```
 
 The drill waits for a completed checkpoint, fails the writer after its first committed incident, and checks the resumed Kafka offset, the retried write, and both final PostgreSQL rows. The full Flink `verify` command also runs the sink replay test. Use `./mvnw -f streaming/pom.xml test` for just the unit tests.
+
+## Run Flink continuously in Docker Compose
+
+```sh
+docker compose --profile flink up -d --build
+```
+
+Open the [local Flink dashboard](http://localhost:8081) and look for `Detect PulseStream incidents continuously`. The JobManager starts the job automatically and the TaskManager runs it. The Kafka topic setup creates `pulsestream.events.v1` with `LogAppendTime` if it is missing. Flink reads from the earliest available offset on a fresh job, then continues to consume new records. Spring Boot still publishes through `localhost:9092`.
+
+The two Flink containers share a named checkpoint volume. The running JobManager can recover a failed TaskManager from the latest completed checkpoint. The local deployment uses a single JobManager. Continuous windows close when later valid event timestamps advance the watermark, so a quiet stream can leave a window open.
+
+From the repository root, run the TaskManager recovery drill with Docker Compose and Python 3:
+
+```sh
+python3 scripts/check-taskmanager-recovery.py
+```
+
+The drill starts a separate Compose project and checkpoints eight events with both windows still open. It commits the first incident in PostgreSQL, stops the TaskManager, and publishes the remaining events before starting the TaskManager again. It checks that the same job restores the checkpoint, the first incident is attempted twice but stored once, and the second incident is stored with the correct count. The drill removes its own containers and volumes when it exits.
