@@ -224,3 +224,18 @@ python3 scripts/check-taskmanager-recovery.py --component jobmanager
 ```
 
 The drill stops the JobManager after the checkout incident commits, publishes payment events while the JobManager is down, and checks that Flink restores the same checkpoint ID and path. It then closes the payments window and checks for exactly two PostgreSQL rows with five distinct errors each.
+
+## Monitor the pipeline
+
+The `flink` Compose profile starts Prometheus and the Kafka lag exporter. Open [Prometheus](http://localhost:9090) to run the queries below. The [Targets page](http://localhost:9090/targets) lists the two Flink processes and the Kafka exporter. Set `PULSESTREAM_PROMETHEUS_PORT` to change the host port. Prometheus keeps seven days of samples in its Compose volume.
+
+| Signal | PromQL | What to look for |
+| --- | --- | --- |
+| Kafka consumer lag | `kminion_kafka_consumer_group_topic_lag{group_id="pulsestream-incidents",topic_name="pulsestream.events.v1"}` | Records between Kafka's end offset and Flink's last committed offset. The series appears after the first offset commit and stays available during a Flink restart. [KMinion consumer group metrics](https://github.com/redpanda-data/kminion/blob/v2.6.3/docs/metrics.md) |
+| Flink checkpoint progress | `flink_jobmanager_job_lastCompletedCheckpointId` | The latest completed checkpoint ID. `flink_jobmanager_job_numberOfFailedCheckpoints` counts checkpoint failures on the current JobManager. |
+| Flink checkpoint recovery | `flink_jobmanager_job_lastCheckpointRestoreTimestamp` | Time in Unix milliseconds when Flink last restored a checkpoint. [Flink checkpoint metrics](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/metrics/#checkpointing) |
+| PostgreSQL inserts | `sum(flink_taskmanager_job_task_operator_postgres_incidents_inserted)` | New incident rows committed by the current writers. |
+| PostgreSQL conflicts | `sum(flink_taskmanager_job_task_operator_postgres_incidents_conflicts)` | Insert attempts that found the incident key already stored. |
+| PostgreSQL write failures | `sum(flink_taskmanager_job_task_operator_postgres_incidents_writeFailures)` | SQL write exceptions counted by the current writers. Check the TaskManager logs for the exception if a writer fails between scrapes. |
+
+The PostgreSQL counters start at zero for each writer attempt. The incident table remains the durable record. The JobManager recovery drill checks that Prometheus sees lag rise with the JobManager down, the restore timestamp and a new checkpoint after startup, and the expected insert and conflict counts.

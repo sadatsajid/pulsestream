@@ -11,6 +11,8 @@ import java.util.Map;
 import org.apache.flink.api.connector.sink2.Sink;
 import org.apache.flink.api.connector.sink2.SinkWriter;
 import org.apache.flink.api.connector.sink2.WriterInitContext;
+import org.apache.flink.metrics.Counter;
+import org.apache.flink.metrics.MetricGroup;
 import org.postgresql.ds.PGSimpleDataSource;
 
 final class PostgresIncidentSink implements Sink<ServiceIncident> {
@@ -50,8 +52,9 @@ final class PostgresIncidentSink implements Sink<ServiceIncident> {
 		dataSource.setPassword(password);
 		dataSource.setConnectTimeout(5);
 		dataSource.setSocketTimeout(10);
+		var metrics = context.metricGroup().addGroup("postgres_incidents");
 		try {
-			return new IncidentWriter(dataSource.getConnection());
+			return new IncidentWriter(dataSource.getConnection(), metrics);
 		}
 		catch (SQLException failure) {
 			throw new IOException("Could not open the PostgreSQL incident writer", failure);
@@ -64,7 +67,13 @@ final class PostgresIncidentSink implements Sink<ServiceIncident> {
 
 		private final PreparedStatement insert;
 
-		IncidentWriter(Connection connection) throws SQLException {
+		private final Counter inserted;
+
+		private final Counter conflicts;
+
+		private final Counter writeFailures;
+
+		IncidentWriter(Connection connection, MetricGroup metrics) throws SQLException {
 			this.connection = connection;
 			try {
 				connection.setAutoCommit(true);
@@ -79,6 +88,9 @@ final class PostgresIncidentSink implements Sink<ServiceIncident> {
 				}
 				throw failure;
 			}
+			this.inserted = metrics.counter("inserted");
+			this.conflicts = metrics.counter("conflicts");
+			this.writeFailures = metrics.counter("writeFailures");
 		}
 
 		@Override
@@ -88,9 +100,15 @@ final class PostgresIncidentSink implements Sink<ServiceIncident> {
 				insert.setObject(2, incident.windowStart().atOffset(ZoneOffset.UTC));
 				insert.setObject(3, incident.windowEnd().atOffset(ZoneOffset.UTC));
 				insert.setLong(4, incident.errorCount());
-				insert.executeUpdate();
+				if (insert.executeUpdate() == 0) {
+					conflicts.inc();
+				}
+				else {
+					inserted.inc();
+				}
 			}
 			catch (SQLException failure) {
+				writeFailures.inc();
 				throw new IOException("Could not persist incident in PostgreSQL", failure);
 			}
 		}

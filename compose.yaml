@@ -25,6 +25,7 @@ x-flink-settings: &flink-settings
       restart-strategy.fixed-delay.delay: 2 s
       heartbeat.interval: 1 s
       heartbeat.timeout: 5 s
+      metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
   volumes:
     - flink-checkpoints:/opt/flink/checkpoints
 
@@ -135,8 +136,35 @@ services:
     depends_on:
       - flink-jobmanager
 
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    profiles: [flink]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PULSESTREAM_PROMETHEUS_PORT:-9090}:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  kafka-lag-exporter:
+    image: redpandadata/kminion:v2.6.3
+    profiles: [flink]
+    restart: unless-stopped
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      CONFIG_FILEPATH: /etc/kminion/config.yml
+    volumes:
+      - ./monitoring/kminion.yml:/etc/kminion/config.yml:ro
+
 volumes:
   kafka-data:
   postgres-data:
   flink-checkpoints:
   zookeeper-data:
+  prometheus-data:

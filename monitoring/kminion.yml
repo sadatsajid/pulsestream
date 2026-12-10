@@ -1,0 +1,12 @@
+kafka:
+  brokers: ["kafka:29092"]
+
+minion:
+  consumerGroups:
+    enabled: true
+    scrapeMode: adminApi
+    granularity: topic
+  topics:
+    enabled: false
+  logDirs:
+    enabled: false

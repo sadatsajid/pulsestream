@@ -1,0 +1,14 @@
+global:
+  scrape_interval: 3s
+  scrape_timeout: 2s
+
+scrape_configs:
+  - job_name: flink-jobmanager
+    static_configs:
+      - targets: ["flink-jobmanager:9249"]
+  - job_name: flink-taskmanager
+    static_configs:
+      - targets: ["flink-taskmanager:9249"]
+  - job_name: kafka-lag
+    static_configs:
+      - targets: ["kafka-lag-exporter:8080"]

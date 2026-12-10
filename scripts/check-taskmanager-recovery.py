@@ -8,8 +8,10 @@ import socket
 import subprocess
 import time
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
@@ -17,6 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 TOPIC = "pulsestream.recovery-test"
 GROUP = "pulsestream-recovery-test"
 KAFKA = "kafka:29092"
+LAG = f'kminion_kafka_consumer_group_topic_lag{{group_id="{GROUP}",topic_name="{TOPIC}"}}'
+CHECKPOINT_ID = "flink_jobmanager_job_lastCompletedCheckpointId"
+RESTORE_TIMESTAMP = "flink_jobmanager_job_lastCheckpointRestoreTimestamp"
+POSTGRES_METRICS = "flink_taskmanager_job_task_operator_postgres_incidents"
 EXPECTED_ROWS = [
     "checkout|2001-01-01 12:00:00+00|2001-01-01 12:01:00+00|5",
     "payments|2001-01-01 12:01:00+00|2001-01-01 12:02:00+00|5",
@@ -46,20 +52,21 @@ class RecoveryDrill:
     def __init__(self, component):
         self.component = component
         project = f"pulsestream-recovery-{uuid.uuid4().hex[:8]}"
-        with socket.socket() as kafka_port, socket.socket() as db_port, socket.socket() as rest_port:
-            for port in (kafka_port, db_port, rest_port):
+        self.env = {
+            **os.environ,
+            "PULSESTREAM_KAFKA_TOPIC": TOPIC,
+            "PULSESTREAM_KAFKA_GROUP_ID": GROUP,
+            # Trigger a checkpoint explicitly so the test controls what gets replayed.
+            "PULSESTREAM_CHECKPOINT_INTERVAL_MS": "600000",
+        }
+        with ExitStack() as sockets:
+            for setting in ("PULSESTREAM_KAFKA_PORT", "PULSESTREAM_DB_PORT",
+                            "PULSESTREAM_FLINK_PORT", "PULSESTREAM_PROMETHEUS_PORT"):
+                port = sockets.enter_context(socket.socket())
                 port.bind(("127.0.0.1", 0))
-            self.rest_port = rest_port.getsockname()[1]
-            self.env = {
-                **os.environ,
-                "PULSESTREAM_KAFKA_PORT": str(kafka_port.getsockname()[1]),
-                "PULSESTREAM_DB_PORT": str(db_port.getsockname()[1]),
-                "PULSESTREAM_FLINK_PORT": str(self.rest_port),
-                "PULSESTREAM_KAFKA_TOPIC": TOPIC,
-                "PULSESTREAM_KAFKA_GROUP_ID": GROUP,
-                # Trigger a checkpoint explicitly so the test controls what gets replayed.
-                "PULSESTREAM_CHECKPOINT_INTERVAL_MS": "600000",
-            }
+                self.env[setting] = str(port.getsockname()[1])
+        self.rest_port = self.env["PULSESTREAM_FLINK_PORT"]
+        self.prometheus_port = self.env["PULSESTREAM_PROMETHEUS_PORT"]
         self.command = ["docker", "compose", "--project-name", project, "--profile", "flink"]
 
     def compose(self, *args, stdin=None, capture=True, check=True, timeout=60):
@@ -93,6 +100,27 @@ class RecoveryDrill:
             if job["state"] == "RUNNING" and tasks["running"] == tasks["total"]:
                 return job["jid"]
         return None
+
+    def metric(self, expression):
+        query = urlencode({"query": expression})
+        url = f"http://127.0.0.1:{self.prometheus_port}/api/v1/query?{query}"
+        with urlopen(url, timeout=3) as response:
+            samples = json.load(response)["data"]["result"]
+        if len(samples) > 1:
+            raise ValueError(f"Expected one metric series for {expression}, got {samples}")
+        return float(samples[0]["value"][1]) if samples else None
+
+    def expect_metrics(self, description, expected):
+        actual = {}
+
+        def matches():
+            actual.update((expression, self.metric(expression)) for expression in expected)
+            return actual == expected
+
+        try:
+            wait_for(description, matches)
+        except RuntimeError as error:
+            raise RuntimeError(f"{error}. Expected {expected}, got {actual}") from error
 
     def sql(self, statement):
         return self.compose(
@@ -161,10 +189,22 @@ class RecoveryDrill:
         if self.incident_rows():
             raise RuntimeError("Expected both windows to stay open after the prefix")
         print(f"Checkpoint {checkpoint_id} captured Kafka offset 8 and both open windows.", flush=True)
+        if self.component == "JobManager":
+            self.expect_metrics("the checkpoint and zero committed Kafka lag", {
+                CHECKPOINT_ID: checkpoint_id,
+                LAG: 0,
+            })
 
         self.publish([checkout[4], event("clock", 1, 12, "INFO")])
         wait_for("checkout incident to commit",
                  lambda: self.incident_rows() == EXPECTED_ROWS[:1])
+        if self.component == "JobManager":
+            self.expect_metrics("the checkout insert metric", {
+                f"sum({POSTGRES_METRICS}_inserted)": 1,
+                f"sum({POSTGRES_METRICS}_conflicts)": 0,
+                f"sum({POSTGRES_METRICS}_writeFailures)": 0,
+            })
+            print("Prometheus before restart: checkpoint recorded, lag 0 at the checkpoint, one insert.", flush=True)
         completed = self.rest(checkpoints)["latest"]["completed"]
         if completed["id"] != checkpoint_id:
             raise RuntimeError("A newer checkpoint would prevent the committed incident from replaying")
@@ -178,6 +218,14 @@ class RecoveryDrill:
             raise RuntimeError("Flink still reports a running job with the JobManager stopped")
         print(f"{self.component} stopped after checkout committed. Publishing payments while it is down.", flush=True)
         self.publish([payments[0], payments[4]])
+        if self.component == "JobManager":
+            self.expect_metrics("Kafka lag to rise while the JobManager is down", {
+                'up{job="flink-jobmanager"}': 0,
+                'up{job="kafka-lag"}': 1,
+                CHECKPOINT_ID: None,
+                LAG: 4,
+            })
+            print("Prometheus during restart: JobManager down, Kafka lag 4.", flush=True)
         self.compose("up", "-d", "--no-deps", "--no-recreate", "--no-build", service, capture=False)
 
         def recovered():
@@ -205,6 +253,23 @@ class RecoveryDrill:
         """)
         if attempts != ["checkout|2", "payments|1"]:
             raise RuntimeError(f"Expected checkout to replay and payments to write once, got {attempts}")
+        if self.component == "JobManager":
+            caught_up = wait_for("a checkpoint covering all thirteen Kafka records",
+                                 lambda: self.checkpoint_prefix(checkpoints, 13))
+            restore_timestamp = self.rest(checkpoints)["latest"]["restored"]["restore_timestamp"]
+            self.expect_metrics("the restored checkpoint, caught-up offsets, and PostgreSQL metrics", {
+                'up{job="flink-jobmanager"}': 1,
+                CHECKPOINT_ID: caught_up,
+                RESTORE_TIMESTAMP: restore_timestamp,
+                LAG: 0,
+                f"sum({POSTGRES_METRICS}_inserted)": 1,
+                f"sum({POSTGRES_METRICS}_conflicts)": 1,
+                f"sum({POSTGRES_METRICS}_writeFailures)": 0,
+            })
+            print(
+                f"Prometheus after restart: checkpoint {caught_up}, lag 0, one insert, one conflict, zero write failures.",
+                flush=True,
+            )
         print(f"Job {job_id} restored checkpoint {checkpoint_id} from {completed['external_path']}.")
         print("Checkout wrote twice and payments wrote once. PostgreSQL has two incident rows:")
         print(*self.incident_rows(), sep="\n")
@@ -219,7 +284,8 @@ def main():
     try:
         drill.run()
     except Exception:
-        drill.compose("logs", "--tail", "60", "flink-jobmanager", "flink-taskmanager", capture=False, check=False)
+        drill.compose("logs", "--tail", "60", "flink-jobmanager", "flink-taskmanager", "prometheus",
+                      "kafka-lag-exporter", capture=False, check=False)
         raise
     finally:
         drill.compose("down", "--volumes", capture=False)

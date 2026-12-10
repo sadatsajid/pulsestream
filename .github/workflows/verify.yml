@@ -32,3 +32,5 @@ jobs:
         run: ./mvnw -B -ntp -f streaming/pom.xml verify
       - name: Validate Docker Compose
         run: docker compose --profile flink config --quiet
+      - name: Validate Prometheus configuration
+        run: docker compose --profile flink run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
