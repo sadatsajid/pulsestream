@@ -19,24 +19,23 @@ final class ServiceErrorWindows {
 
 	private static final Duration WINDOW_SIZE = Duration.ofMinutes(1);
 
-	static final OutputTag<PulseStreamEvent> LATE_ERRORS = new OutputTag<>(
-			"late-errors", TypeInformation.of(PulseStreamEvent.class));
+	static final OutputTag<PulseStreamEvent> LATE_ERRORS = new OutputTag<>("late-errors",
+			TypeInformation.of(PulseStreamEvent.class));
 
 	private ServiceErrorWindows() {
 	}
 
 	static WatermarkStrategy<PulseStreamEvent> eventTime() {
 		return WatermarkStrategy.<PulseStreamEvent>forBoundedOutOfOrderness(Duration.ofSeconds(10))
-				.withTimestampAssigner((event, previousTimestamp) -> event.occurredAt().toEpochMilli());
+			.withTimestampAssigner((event, previousTimestamp) -> event.occurredAt().toEpochMilli());
 	}
 
 	static SingleOutputStreamOperator<ErrorWindowCount> count(DataStream<PulseStreamEvent> timedEvents) {
-		return timedEvents
-				.filter(event -> event.level() == PulseStreamEvent.Level.ERROR)
-				.keyBy(PulseStreamEvent::service)
-				.window(TumblingEventTimeWindows.of(WINDOW_SIZE))
-				.sideOutputLateData(LATE_ERRORS)
-				.aggregate(new CountErrors(), new AddWindowBounds());
+		return timedEvents.filter(event -> event.level() == PulseStreamEvent.Level.ERROR)
+			.keyBy(PulseStreamEvent::service)
+			.window(TumblingEventTimeWindows.of(WINDOW_SIZE))
+			.sideOutputLateData(LATE_ERRORS)
+			.aggregate(new CountErrors(), new AddWindowBounds());
 	}
 
 	static long windowCloseTimestamp(long eventTimestamp) {
@@ -77,7 +76,8 @@ final class ServiceErrorWindows {
 		private static final long serialVersionUID = 1L;
 
 		@Override
-		public void apply(String service, TimeWindow window, Iterable<Long> counts, Collector<ErrorWindowCount> output) {
+		public void apply(String service, TimeWindow window, Iterable<Long> counts,
+				Collector<ErrorWindowCount> output) {
 			output.collect(new ErrorWindowCount(service, Instant.ofEpochMilli(window.getStart()),
 					Instant.ofEpochMilli(window.getEnd()), counts.iterator().next()));
 		}

@@ -19,8 +19,7 @@ class ErrorIncidentRuleTests {
 		var first = Instant.parse("2026-01-01T12:00:00Z");
 		var second = first.plusSeconds(60);
 		var third = second.plusSeconds(60);
-		var counts = environment.fromData(
-				new ErrorWindowCount("payments-api", first, second, 4),
+		var counts = environment.fromData(new ErrorWindowCount("payments-api", first, second, 4),
 				new ErrorWindowCount("inventory-api", first, second, 5),
 				new ErrorWindowCount("payments-api", second, third, 5),
 				new ErrorWindowCount("inventory-api", second, third, 6));
@@ -31,8 +30,7 @@ class ErrorIncidentRuleTests {
 		}
 
 		assertEquals(3, actual.size());
-		assertEquals(Set.of(
-				new ServiceIncident("inventory-api", first, second, 5),
+		assertEquals(Set.of(new ServiceIncident("inventory-api", first, second, 5),
 				new ServiceIncident("payments-api", second, third, 5),
 				new ServiceIncident("inventory-api", second, third, 6)), Set.copyOf(actual));
 	}

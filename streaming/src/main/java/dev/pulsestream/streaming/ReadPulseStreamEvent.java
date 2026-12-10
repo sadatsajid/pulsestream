@@ -26,12 +26,12 @@ public final class ReadPulseStreamEvent {
 			throw new IllegalArgumentException("-Devent.end-offset must be greater than -Devent.offset");
 		}
 		var source = KafkaSource.<KafkaEventRecord>builder()
-				.setBootstrapServers("localhost:9092")
-				.setPartitions(Set.of(partition))
-				.setStartingOffsets(OffsetsInitializer.offsets(Map.of(partition, offset), OffsetResetStrategy.NONE))
-				.setBounded(OffsetsInitializer.offsets(Map.of(partition, endOffset), OffsetResetStrategy.NONE))
-				.setDeserializer(new KafkaEventRecord.Deserializer())
-				.build();
+			.setBootstrapServers("localhost:9092")
+			.setPartitions(Set.of(partition))
+			.setStartingOffsets(OffsetsInitializer.offsets(Map.of(partition, offset), OffsetResetStrategy.NONE))
+			.setBounded(OffsetsInitializer.offsets(Map.of(partition, endOffset), OffsetResetStrategy.NONE))
+			.setDeserializer(new KafkaEventRecord.Deserializer())
+			.build();
 
 		var environment = StreamExecutionEnvironment.createLocalEnvironment(1);
 		var stream = environment.fromSource(source, WatermarkStrategy.noWatermarks(), "PulseStream Kafka events");
@@ -40,17 +40,20 @@ public final class ReadPulseStreamEvent {
 		var rejected = events.getSideOutput(DecodePulseStreamEvents.REJECTED).map(reason -> "REJECTED " + reason);
 		var timedEvents = events.assignTimestampsAndWatermarks(ServiceErrorWindows.eventTime());
 		var uniqueEvents = timedEvents.keyBy(PulseStreamEvent::eventId)
-				.process(new DeduplicatePulseStreamEvents()).name("Deduplicate events by ID");
+			.process(new DeduplicatePulseStreamEvents())
+			.name("Deduplicate events by ID");
 		var duplicates = uniqueEvents.getSideOutput(DeduplicatePulseStreamEvents.DUPLICATES)
-				.map(event -> "DUPLICATE eventId=" + event.eventId());
+			.map(event -> "DUPLICATE eventId=" + event.eventId());
 		var windows = ServiceErrorWindows.count(uniqueEvents).name("Count service errors by minute");
 		var counts = windows.map(count -> "ERROR_COUNT " + count);
-		var incidents = ErrorIncidentRule.detect(windows).name("Detect service incidents")
-				.map(incident -> "INCIDENT " + incident);
+		var incidents = ErrorIncidentRule.detect(windows)
+			.name("Detect service incidents")
+			.map(incident -> "INCIDENT " + incident);
 		var lateErrors = uniqueEvents.getSideOutput(ServiceErrorWindows.LATE_ERRORS)
-				.union(windows.getSideOutput(ServiceErrorWindows.LATE_ERRORS)).map(event -> "LATE_ERROR " + event);
+			.union(windows.getSideOutput(ServiceErrorWindows.LATE_ERRORS))
+			.map(event -> "LATE_ERROR " + event);
 		try (var records = accepted.union(rejected, counts, incidents, duplicates, lateErrors)
-				.executeAndCollect("Detect PulseStream incidents")) {
+			.executeAndCollect("Detect PulseStream incidents")) {
 			if (!records.hasNext()) {
 				throw new IllegalStateException("No event found at offset " + offset + " in " + partition);
 			}
@@ -70,7 +73,8 @@ public final class ReadPulseStreamEvent {
 		catch (NumberFormatException ignored) {
 			// Report the Maven argument alongside the allowed offset range.
 		}
-		throw new IllegalArgumentException("Set -D" + property + " to a non-negative Kafka offset below " + Long.MAX_VALUE);
+		throw new IllegalArgumentException(
+				"Set -D" + property + " to a non-negative Kafka offset below " + Long.MAX_VALUE);
 	}
 
 }

@@ -39,9 +39,8 @@ class EventIngestionController {
 		String payload = jsonMapper.writeValueAsString(event);
 		try {
 			return kafkaTemplate.send(topic, event.service(), payload)
-					.handle((result, failure) -> failure == null
-							? ResponseEntity.accepted().build()
-							: unavailable(event, failure));
+				.handle((result, failure) -> failure == null ? ResponseEntity.accepted().build()
+						: unavailable(event, failure));
 		}
 		catch (KafkaException | org.apache.kafka.common.KafkaException failure) {
 			return CompletableFuture.completedFuture(unavailable(event, failure));

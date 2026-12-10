@@ -20,8 +20,8 @@ final class EventTimestampPolicy {
 			throw new IllegalArgumentException("Kafka record has no broker append time");
 		}
 		if (occurredAt.isAfter(appendedAt.plus(MAX_FUTURE_SKEW))) {
-			throw new IllegalArgumentException("occurredAt is more than " + MAX_FUTURE_SKEW.toSeconds()
-					+ " seconds ahead of Kafka append time");
+			throw new IllegalArgumentException(
+					"occurredAt is more than " + MAX_FUTURE_SKEW.toSeconds() + " seconds ahead of Kafka append time");
 		}
 	}
 

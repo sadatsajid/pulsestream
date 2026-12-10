@@ -12,10 +12,9 @@ class EventJsonConfiguration {
 
 	@Bean
 	JsonMapperBuilderCustomizer strictEventValues() {
-		return builder -> builder
-				.configure(EnumFeature.FAIL_ON_NUMBERS_FOR_ENUMS, true)
-				.withCoercionConfig(String.class, config -> config
-						.setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
+		return builder -> builder.configure(EnumFeature.FAIL_ON_NUMBERS_FOR_ENUMS, true)
+			.withCoercionConfig(String.class,
+					config -> config.setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
 						.setCoercion(CoercionInputShape.Float, CoercionAction.Fail)
 						.setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail));
 	}

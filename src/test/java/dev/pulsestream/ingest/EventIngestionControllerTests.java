@@ -59,11 +59,9 @@ class EventIngestionControllerTests {
 		var acknowledgement = new CompletableFuture<SendResult<String, String>>();
 		when(kafkaTemplate.send(eq(TOPIC), eq(SERVICE), anyString())).thenReturn(acknowledgement);
 
-		var pending = mvc.perform(post("/events")
-						.contentType(MediaType.APPLICATION_JSON)
-						.content(VALID_EVENT))
-				.andExpect(request().asyncStarted())
-				.andReturn();
+		var pending = mvc.perform(post("/events").contentType(MediaType.APPLICATION_JSON).content(VALID_EVENT))
+			.andExpect(request().asyncStarted())
+			.andReturn();
 
 		var published = ArgumentCaptor.forClass(String.class);
 		verify(kafkaTemplate).send(eq(TOPIC), eq(SERVICE), published.capture());
@@ -79,11 +77,9 @@ class EventIngestionControllerTests {
 		var acknowledgement = new CompletableFuture<SendResult<String, String>>();
 		when(kafkaTemplate.send(eq(TOPIC), eq(SERVICE), anyString())).thenReturn(acknowledgement);
 
-		var pending = mvc.perform(post("/events")
-						.contentType(MediaType.APPLICATION_JSON)
-						.content(VALID_EVENT))
-				.andExpect(request().asyncStarted())
-				.andReturn();
+		var pending = mvc.perform(post("/events").contentType(MediaType.APPLICATION_JSON).content(VALID_EVENT))
+			.andExpect(request().asyncStarted())
+			.andReturn();
 
 		acknowledgement.completeExceptionally(new KafkaException("Send failed"));
 		mvc.perform(asyncDispatch(pending)).andExpect(status().isServiceUnavailable());
@@ -92,23 +88,20 @@ class EventIngestionControllerTests {
 	@Test
 	void returnsServiceUnavailableWhenKafkaCannotStartTheSend() throws Exception {
 		when(kafkaTemplate.send(eq(TOPIC), eq(SERVICE), anyString()))
-				.thenThrow(new KafkaException("Producer could not start the send"));
+			.thenThrow(new KafkaException("Producer could not start the send"));
 
-		var response = mvc.perform(post("/events")
-						.contentType(MediaType.APPLICATION_JSON)
-						.content(VALID_EVENT))
-				.andExpect(request().asyncStarted())
-				.andReturn();
+		var response = mvc.perform(post("/events").contentType(MediaType.APPLICATION_JSON).content(VALID_EVENT))
+			.andExpect(request().asyncStarted())
+			.andReturn();
 
 		mvc.perform(asyncDispatch(response)).andExpect(status().isServiceUnavailable());
 	}
 
 	@Test
 	void rejectsInvalidEventBeforeCallingKafka() throws Exception {
-		mvc.perform(post("/events")
-						.contentType(MediaType.APPLICATION_JSON)
-						.content(VALID_EVENT.replace("\"ERROR\"", "2")))
-				.andExpect(status().isBadRequest());
+		mvc.perform(
+				post("/events").contentType(MediaType.APPLICATION_JSON).content(VALID_EVENT.replace("\"ERROR\"", "2")))
+			.andExpect(status().isBadRequest());
 
 		verifyNoInteractions(kafkaTemplate);
 	}

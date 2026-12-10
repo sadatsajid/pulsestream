@@ -11,10 +11,9 @@ final class ErrorIncidentRule {
 	}
 
 	static SingleOutputStreamOperator<ServiceIncident> detect(DataStream<ErrorWindowCount> windowCounts) {
-		return windowCounts
-				.filter(window -> window.count() >= MINIMUM_ERRORS)
-				.map(window -> new ServiceIncident(
-						window.service(), window.windowStart(), window.windowEnd(), window.count()));
+		return windowCounts.filter(window -> window.count() >= MINIMUM_ERRORS)
+			.map(window -> new ServiceIncident(window.service(), window.windowStart(), window.windowEnd(),
+					window.count()));
 	}
 
 }

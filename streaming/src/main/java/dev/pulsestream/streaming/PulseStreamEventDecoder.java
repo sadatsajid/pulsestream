@@ -13,8 +13,8 @@ import tools.jackson.databind.json.JsonMapper;
 final class PulseStreamEventDecoder {
 
 	private final JsonMapper jsonMapper = JsonMapper.builder()
-			.enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-			.build();
+		.enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+		.build();
 
 	PulseStreamEvent decode(String payload) {
 		JsonNode json;
@@ -28,9 +28,7 @@ final class PulseStreamEventDecoder {
 			throw new IllegalArgumentException("Expected a JSON object");
 		}
 
-		return new PulseStreamEvent(
-				parseField(json, "eventId", UUID::fromString),
-				requiredText(json, "service"),
+		return new PulseStreamEvent(parseField(json, "eventId", UUID::fromString), requiredText(json, "service"),
 				parseField(json, "occurredAt", Instant::parse),
 				parseField(json, "level", PulseStreamEvent.Level::valueOf));
 	}

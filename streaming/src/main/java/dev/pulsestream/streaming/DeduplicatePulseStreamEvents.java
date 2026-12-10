@@ -13,8 +13,8 @@ import org.apache.flink.util.OutputTag;
 
 final class DeduplicatePulseStreamEvents extends KeyedProcessFunction<UUID, PulseStreamEvent, PulseStreamEvent> {
 
-	static final OutputTag<PulseStreamEvent> DUPLICATES = new OutputTag<>(
-			"duplicate-events", TypeInformation.of(PulseStreamEvent.class));
+	static final OutputTag<PulseStreamEvent> DUPLICATES = new OutputTag<>("duplicate-events",
+			TypeInformation.of(PulseStreamEvent.class));
 
 	@Serial
 	private static final long serialVersionUID = 1L;
@@ -31,7 +31,8 @@ final class DeduplicatePulseStreamEvents extends KeyedProcessFunction<UUID, Puls
 			throws Exception {
 		long closesAt = ServiceErrorWindows.windowCloseTimestamp(context.timestamp());
 		if (context.timerService().currentWatermark() >= closesAt) {
-			// The downstream watermark may lag, so prevent expired records from reaching the count here.
+			// The downstream watermark may lag, so prevent expired records from reaching
+			// the count here.
 			if (event.level() == PulseStreamEvent.Level.ERROR) {
 				context.output(ServiceErrorWindows.LATE_ERRORS, event);
 			}
@@ -48,8 +49,7 @@ final class DeduplicatePulseStreamEvents extends KeyedProcessFunction<UUID, Puls
 	}
 
 	@Override
-	public void onTimer(long timestamp, OnTimerContext context, Collector<PulseStreamEvent> output)
-			throws Exception {
+	public void onTimer(long timestamp, OnTimerContext context, Collector<PulseStreamEvent> output) throws Exception {
 		seen.clear();
 	}
 

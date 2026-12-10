@@ -22,11 +22,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import(EventJsonConfiguration.class)
 class EventValidationControllerTests {
 
-	private static final Map<String, Object> VALID_EVENT = Map.of(
-			"eventId", "7acb8eaa-8649-4c8f-a0d7-6ac526320f95",
-			"service", "payments-api",
-			"occurredAt", "2026-01-01T12:00:15Z",
-			"level", "ERROR");
+	private static final Map<String, Object> VALID_EVENT = Map.of("eventId", "7acb8eaa-8649-4c8f-a0d7-6ac526320f95",
+			"service", "payments-api", "occurredAt", "2026-01-01T12:00:15Z", "level", "ERROR");
 
 	@Autowired
 	private MockMvc mvc;
@@ -35,7 +32,7 @@ class EventValidationControllerTests {
 	private JsonMapper jsonMapper;
 
 	@ParameterizedTest
-	@ValueSource(strings = {"INFO", "WARN", "ERROR"})
+	@ValueSource(strings = { "INFO", "WARN", "ERROR" })
 	void acceptsValidEvent(String level) throws Exception {
 		var event = new HashMap<>(VALID_EVENT);
 		event.put("level", level);
@@ -43,7 +40,7 @@ class EventValidationControllerTests {
 	}
 
 	@ParameterizedTest
-	@ValueSource(strings = {"eventId", "service", "occurredAt", "level"})
+	@ValueSource(strings = { "eventId", "service", "occurredAt", "level" })
 	void rejectsMissingField(String field) throws Exception {
 		var event = new HashMap<>(VALID_EVENT);
 		event.remove(field);
@@ -51,14 +48,8 @@ class EventValidationControllerTests {
 	}
 
 	@ParameterizedTest
-	@CsvSource({
-			"eventId, invalid-uuid",
-			"service, '   '",
-			"occurredAt, yesterday",
-			"occurredAt, 2026-01-01T12:00:15",
-			"level, 1",
-			"level, TRACE"
-	})
+	@CsvSource({ "eventId, invalid-uuid", "service, '   '", "occurredAt, yesterday", "occurredAt, 2026-01-01T12:00:15",
+			"level, 1", "level, TRACE" })
 	void rejectsInvalidField(String field, String value) throws Exception {
 		var event = new HashMap<>(VALID_EVENT);
 		event.put(field, value);
@@ -66,7 +57,7 @@ class EventValidationControllerTests {
 	}
 
 	@ParameterizedTest
-	@ValueSource(strings = {"occurredAt", "level", "service"})
+	@ValueSource(strings = { "occurredAt", "level", "service" })
 	void rejectsNumericValuesInTextFields(String field) throws Exception {
 		var event = new HashMap<>(VALID_EVENT);
 		event.put(field, 1);
@@ -82,16 +73,13 @@ class EventValidationControllerTests {
 
 	@Test
 	void rejectsMalformedJson() throws Exception {
-		mvc.perform(post("/events/validate")
-						.contentType(MediaType.APPLICATION_JSON)
-						.content("{"))
-				.andExpect(status().isBadRequest());
+		mvc.perform(post("/events/validate").contentType(MediaType.APPLICATION_JSON).content("{"))
+			.andExpect(status().isBadRequest());
 	}
 
 	private ResultActions submit(Map<String, Object> event) throws Exception {
-		return mvc.perform(post("/events/validate")
-				.contentType(MediaType.APPLICATION_JSON)
-				.content(jsonMapper.writeValueAsString(event)));
+		return mvc.perform(post("/events/validate").contentType(MediaType.APPLICATION_JSON)
+			.content(jsonMapper.writeValueAsString(event)));
 	}
 
 }
