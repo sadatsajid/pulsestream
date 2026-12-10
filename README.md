@@ -116,6 +116,8 @@ curl -i http://127.0.0.1:8080/events \
 
 The producer uses the `service` field as the Kafka key and sends the validated event as JSON. With `acks=all`, Kafka waits for all in-sync replicas to acknowledge the record. The local topic has one replica.
 
+With Docker running, `./mvnw verify` runs the Kafka integration test. It starts its own broker, checks the producer's `acks=all` setting, and reads back the key and JSON submitted through `POST /events`. Use `./mvnw test` for fast Spring tests without a broker.
+
 ## Decode Kafka events with Flink
 
 Start Kafka and write an event using either publishing exercise above. From the repository root, run the Flink job with the offset to read. On a fresh topic, the first record has offset `0`:

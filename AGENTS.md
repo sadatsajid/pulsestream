@@ -16,6 +16,8 @@ Run the same checks as [CI](.github/workflows/verify.yml) before publishing a co
 docker compose config --quiet
 ```
 
+The root `verify` command starts a disposable Kafka broker for the HTTP publication test, so Docker must be running. Use `./mvnw test` for the fast Spring tests.
+
 Both Maven builds enforce Spring Java Format during `verify`. To format a module, run its command from the repository root.
 
 ```sh
