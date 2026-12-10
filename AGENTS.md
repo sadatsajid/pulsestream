@@ -33,3 +33,4 @@ Keep changes small enough to test one behavior at a time. Use synthetic events f
 - [writing-springboot-tests](.agents/skills/writing-springboot-tests/SKILL.md) for Spring MVC and Kafka producer tests.
 - [code-reviewer](.agents/skills/code-reviewer/SKILL.md) for evidence-based review of the Spring service and its Kafka contract.
 - [tdd](.agents/skills/tdd/SKILL.md) for adding or correcting Flink behavior with small, deterministic examples.
+- [fix-pr-ci](.agents/skills/fix-pr-ci/SKILL.md) for repairing and rechecking CI on a GitHub pull request.
