@@ -7,12 +7,19 @@ x-flink-settings: &flink-settings
   environment: &flink-environment
     FLINK_PROPERTIES: |
       jobmanager.rpc.address: flink-jobmanager
+      rest.bind-port: 8081
       jobmanager.memory.process.size: 1024m
       taskmanager.memory.process.size: 1280m
       taskmanager.numberOfTaskSlots: 1
       parallelism.default: 1
       execution.checkpointing.storage: filesystem
       execution.checkpointing.dir: file:///opt/flink/checkpoints
+      execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+      high-availability.type: zookeeper
+      high-availability.cluster-id: /pulsestream
+      high-availability.storageDir: file:///opt/flink/checkpoints/ha
+      high-availability.zookeeper.quorum: zookeeper:2181
+      high-availability.zookeeper.client.session-timeout: 10 s
       restart-strategy.type: fixed-delay
       restart-strategy.fixed-delay.attempts: 3
       restart-strategy.fixed-delay.delay: 2 s
@@ -58,6 +65,21 @@ services:
       timeout: 3s
       retries: 15
 
+  zookeeper:
+    image: zookeeper:3.9.5
+    profiles: [flink]
+    restart: unless-stopped
+    environment:
+      ZOO_DATA_LOG_DIR: /data
+      ZOO_ADMINSERVER_ENABLED: "false"
+    volumes:
+      - zookeeper-data:/data
+    healthcheck:
+      test: ["CMD", "zkServer.sh", "status"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
   kafka-init:
     image: apache/kafka:4.4.0
     profiles: [flink]
@@ -83,13 +105,20 @@ services:
     build:
       context: .
       dockerfile: streaming/Dockerfile
-    command: ["standalone-job", "--job-classname", "dev.pulsestream.streaming.StreamPulseStreamIncidents"]
+    command:
+      - standalone-job
+      - --job-classname
+      - dev.pulsestream.streaming.StreamPulseStreamIncidents
+      - --job-id
+      - "00000000000000000000000000000001"
     ports:
       - "127.0.0.1:${PULSESTREAM_FLINK_PORT:-8081}:8081"
     depends_on:
       kafka-init:
         condition: service_completed_successfully
       postgres:
+        condition: service_healthy
+      zookeeper:
         condition: service_healthy
     environment:
       <<: *flink-environment
@@ -110,3 +139,4 @@ volumes:
   kafka-data:
   postgres-data:
   flink-checkpoints:
+  zookeeper-data:

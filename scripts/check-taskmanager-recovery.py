@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise a real TaskManager failure in a disposable Compose project."""
+"""Exercise a Flink process failure in a disposable Compose project."""
 
+import argparse
 import json
 import os
 import socket
@@ -42,7 +43,8 @@ def wait_for(description, check, timeout=75):
 
 
 class RecoveryDrill:
-    def __init__(self):
+    def __init__(self, component):
+        self.component = component
         project = f"pulsestream-recovery-{uuid.uuid4().hex[:8]}"
         with socket.socket() as kafka_port, socket.socket() as db_port, socket.socket() as rest_port:
             for port in (kafka_port, db_port, rest_port):
@@ -163,20 +165,39 @@ class RecoveryDrill:
         self.publish([checkout[4], event("clock", 1, 12, "INFO")])
         wait_for("checkout incident to commit",
                  lambda: self.incident_rows() == EXPECTED_ROWS[:1])
-        if self.rest(checkpoints)["latest"]["completed"]["id"] != checkpoint_id:
+        completed = self.rest(checkpoints)["latest"]["completed"]
+        if completed["id"] != checkpoint_id:
             raise RuntimeError("A newer checkpoint would prevent the committed incident from replaying")
-        self.compose("stop", "--timeout", "0", "flink-taskmanager", capture=False)
-        wait_for("Flink to detect the stopped TaskManager",
-                 lambda: self.rest("/taskmanagers")["taskmanagers"] == [])
-        print("TaskManager stopped after checkout committed. Publishing payments while it is down.", flush=True)
-        self.publish([payments[0], payments[4], event("clock", 2, 12, "INFO")])
-        self.compose("start", "flink-taskmanager", capture=False)
+
+        service = f"flink-{self.component.lower()}"
+        self.compose("stop", "--timeout", "0", service, capture=False)
+        if self.component == "TaskManager":
+            wait_for("Flink to detect the stopped TaskManager",
+                     lambda: self.rest("/taskmanagers")["taskmanagers"] == [])
+        elif self.running_job() is not None:
+            raise RuntimeError("Flink still reports a running job with the JobManager stopped")
+        print(f"{self.component} stopped after checkout committed. Publishing payments while it is down.", flush=True)
+        self.publish([payments[0], payments[4]])
+        self.compose("up", "-d", "--no-deps", "--no-recreate", "--no-build", service, capture=False)
 
         def recovered():
+            current_job = self.running_job()
+            if current_job is None:
+                return False
+            if current_job != job_id:
+                raise RuntimeError(f"Expected job {job_id} to recover, but Flink started job {current_job}")
             restored = self.rest(checkpoints)["latest"]["restored"] or {}
-            return restored.get("id") == checkpoint_id and self.running_job() == job_id
+            return (restored.get("id") == checkpoint_id
+                    and restored.get("external_path") == completed["external_path"])
 
         wait_for("the same job to restore its checkpoint", recovered)
+        if self.component == "JobManager":
+            externalization = self.rest(f"{checkpoints}/config")["externalization"]
+            if not externalization["enabled"] or externalization["delete_on_cancellation"]:
+                raise RuntimeError("Expected Flink to retain externalized checkpoints")
+        # A surviving TaskManager can process records briefly while the JobManager is down.
+        # Close the payments window only after restore so the insert has one expected attempt.
+        self.publish([event("clock", 2, 12, "INFO")])
         wait_for("both incident rows with their original counts",
                  lambda: self.incident_rows() == EXPECTED_ROWS)
         attempts = self.sql("""
@@ -184,13 +205,17 @@ class RecoveryDrill:
         """)
         if attempts != ["checkout|2", "payments|1"]:
             raise RuntimeError(f"Expected checkout to replay and payments to write once, got {attempts}")
-        print(f"Job {job_id} restored checkpoint {checkpoint_id}.")
+        print(f"Job {job_id} restored checkpoint {checkpoint_id} from {completed['external_path']}.")
         print("Checkout wrote twice and payments wrote once. PostgreSQL has two incident rows:")
         print(*self.incident_rows(), sep="\n")
 
 
 def main():
-    drill = RecoveryDrill()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--component", choices=["taskmanager", "jobmanager"], default="taskmanager")
+    args = parser.parse_args()
+    component = {"taskmanager": "TaskManager", "jobmanager": "JobManager"}[args.component]
+    drill = RecoveryDrill(component)
     try:
         drill.run()
     except Exception:

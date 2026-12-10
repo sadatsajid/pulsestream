@@ -201,4 +201,26 @@ From the repository root, run the TaskManager recovery drill with Docker Compose
 python3 scripts/check-taskmanager-recovery.py
 ```
 
-The drill starts a separate Compose project and checkpoints eight events with both windows still open. It commits the first incident in PostgreSQL, stops the TaskManager, and publishes the remaining events before starting the TaskManager again. It checks that the same job restores the checkpoint, the first incident is attempted twice but stored once, and the second incident is stored with the correct count. The drill removes its own containers and volumes when it exits.
+The drill starts a separate Compose project and checkpoints eight events with both windows still open. It commits the first incident in PostgreSQL, stops the TaskManager, and publishes more errors while the TaskManager is down. It checks that the same job restores the checkpoint, the first incident is attempted twice but stored once, and the second incident is stored with the correct count. The drill removes its own containers and volumes when it exits.
+
+## Recover after a JobManager restart
+
+The Compose profile uses a fixed Flink job ID. ZooKeeper keeps references to recovery metadata, and Flink stores that metadata and the retained checkpoint files on the shared checkpoint volume. After a JobManager restart, Flink recovers the job from the latest completed checkpoint. Keep both the ZooKeeper and checkpoint volumes across restarts. The deployment runs one JobManager, so processing can pause while the new process takes over. [Flink ZooKeeper recovery](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/ha/zookeeper_ha/)
+
+To carry forward state from a running Step 16 job, take a savepoint before replacing the JobManager and pass its mounted path once with `standalone-job --fromSavepoint`. After the new job completes a checkpoint, resume with the normal Compose command. [Flink Application Mode arguments](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/resource-providers/standalone/docker/#jobmanager-additional-command-line-arguments)
+
+Restart the JobManager in the running stack:
+
+```sh
+docker compose --profile flink restart --no-deps flink-jobmanager
+```
+
+Use the same `PULSESTREAM_FLINK_PORT` override if you set one at startup. After the job is running again, its **Checkpoints** view shows the restored checkpoint.
+
+To verify recovery and the PostgreSQL rows in an isolated stack, run:
+
+```sh
+python3 scripts/check-taskmanager-recovery.py --component jobmanager
+```
+
+The drill stops the JobManager after the checkout incident commits, publishes payment events while the JobManager is down, and checks that Flink restores the same checkpoint ID and path. It then closes the payments window and checks for exactly two PostgreSQL rows with five distinct errors each.
