@@ -16,12 +16,13 @@ public final class ReadPulseStreamEvent {
 	}
 
 	public static void main(String[] args) throws Exception {
-		if (args.length != 3) {
-			throw new IllegalArgumentException("Expected a topic, start offset, and end offset");
+		if (args.length != 4) {
+			throw new IllegalArgumentException("Expected a topic, partition, start offset, and end offset");
 		}
-		var partition = new TopicPartition(args[0], 0);
-		long offset = readOffset(args[1], "event.offset");
-		long endOffset = "next".equals(args[2]) ? offset + 1 : readOffset(args[2], "event.end-offset");
+		var partition = new TopicPartition(args[0], (int) readNumber(args[1], "event.partition", Integer.MAX_VALUE));
+		long offset = readNumber(args[2], "event.offset", Long.MAX_VALUE - 1);
+		long endOffset = "next".equals(args[3]) ? offset + 1
+				: readNumber(args[3], "event.end-offset", Long.MAX_VALUE - 1);
 		if (endOffset <= offset) {
 			throw new IllegalArgumentException("-Devent.end-offset must be greater than -Devent.offset");
 		}
@@ -37,7 +38,9 @@ public final class ReadPulseStreamEvent {
 		var stream = environment.fromSource(source, WatermarkStrategy.noWatermarks(), "PulseStream Kafka events");
 		var events = stream.process(new DecodePulseStreamEvents()).name("Decode PulseStream events");
 		var accepted = events.map(event -> "ACCEPTED " + event);
-		var rejected = events.getSideOutput(DecodePulseStreamEvents.REJECTED).map(reason -> "REJECTED " + reason);
+		var rejected = events.getSideOutput(DecodePulseStreamEvents.REJECTED)
+			.map(event -> "REJECTED topic=%s partition=%d offset=%d reason=%s".formatted(event.topic(),
+					event.partition(), event.offset(), event.reason()));
 		var timedEvents = events.assignTimestampsAndWatermarks(ServiceErrorWindows.eventTime());
 		var uniqueEvents = timedEvents.keyBy(PulseStreamEvent::eventId)
 			.process(new DeduplicatePulseStreamEvents())
@@ -63,18 +66,17 @@ public final class ReadPulseStreamEvent {
 		}
 	}
 
-	private static long readOffset(String value, String property) {
+	private static long readNumber(String value, String property, long maximum) {
 		try {
-			long offset = Long.parseLong(value);
-			if (offset >= 0 && offset < Long.MAX_VALUE) {
-				return offset;
+			long number = Long.parseLong(value);
+			if (number >= 0 && number <= maximum) {
+				return number;
 			}
 		}
 		catch (NumberFormatException ignored) {
-			// Report the Maven argument alongside the allowed offset range.
+			// Report the invalid Maven property and its allowed range below.
 		}
-		throw new IllegalArgumentException(
-				"Set -D" + property + " to a non-negative Kafka offset below " + Long.MAX_VALUE);
+		throw new IllegalArgumentException("Set -D" + property + " to an integer from 0 through " + maximum);
 	}
 
 }

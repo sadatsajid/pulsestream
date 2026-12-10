@@ -130,7 +130,7 @@ class ServiceErrorWindowsTests {
 			.process(new DeduplicatePulseStreamEvents());
 		var windows = ServiceErrorWindows.count(unique);
 		var incidents = ErrorIncidentRule.detect(windows).map(ServiceIncident::toString);
-		var rejected = decoded.getSideOutput(DecodePulseStreamEvents.REJECTED);
+		var rejected = decoded.getSideOutput(DecodePulseStreamEvents.REJECTED).map(RejectedKafkaEvent::reason);
 		var late = unique.getSideOutput(ServiceErrorWindows.LATE_ERRORS)
 			.union(windows.getSideOutput(ServiceErrorWindows.LATE_ERRORS))
 			.map(event -> "LATE " + event.eventId());
@@ -147,7 +147,7 @@ class ServiceErrorWindowsTests {
 		String json = """
 				{"eventId":"%s","service":"%s","occurredAt":"%s","level":"%s"}
 				""".formatted(event.eventId(), event.service(), event.occurredAt(), event.level());
-		return new KafkaEventRecord(json, appendedAt);
+		return new KafkaEventRecord("pulsestream.window-test", 0, 0, json, appendedAt);
 	}
 
 	private static <T> List<T> collect(DataStream<T> stream) throws Exception {

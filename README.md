@@ -126,11 +126,18 @@ Start Kafka and write an event using either publishing exercise above. From the 
 ./mvnw -f streaming/pom.xml -Devent.offset=0 compile exec:exec
 ```
 
-The job starts an embedded Flink MiniCluster and reads partition `0` of `pulsestream.events.v1` on `localhost:9092`. By default, it reads from the requested offset through the next offset, exclusive. This lets you rerun the same read independently of the producer.
+The job starts an embedded Flink MiniCluster and defaults to partition `0` of `pulsestream.events.v1` on `localhost:9092`. By default, it reads from the requested offset through the next offset, exclusive. This lets you rerun the same read independently of the producer.
 
 Flink converts valid records to `PulseStreamEvent` values with a `UUID` event ID, a service name, an `Instant` timestamp, and a level enum. Before assigning event time, it checks that `occurredAt` falls in UTC years 1970 through 9999 and is at most five seconds ahead of Kafka's broker append time. The same append time is available on replay, and older events are eligible for normal event-time processing.
 
-Invalid records go to a side output with the rejection reason. The terminal prints `ACCEPTED` or `REJECTED` for each record. It combines the two streams for display, so the printed order can differ from the Kafka input order.
+Invalid records go to a side output with the Kafka topic, partition, offset, and rejection reason. The terminal combines its result streams for display, so printed order can differ from Kafka input order.
+
+For a line like `REJECTED topic=pulsestream.decode-test partition=1 offset=7 reason=Malformed JSON`, replay only that record while it is still in Kafka:
+
+```sh
+./mvnw -f streaming/pom.xml -Devent.topic=pulsestream.decode-test \
+  -Devent.partition=1 -Devent.offset=7 compile exec:exec
+```
 
 To replay offsets `0` through `2` from a separate single-partition test topic named `pulsestream.decode-test`, create it with `message.timestamp.type=LogAppendTime`, write three records, and run:
 
@@ -153,4 +160,4 @@ When a minute closes, Flink emits one `INCIDENT` for a service if its final coun
 
 The pair `(service, windowStart)` identifies the incident. The local job prints results to the terminal, so replaying the same Kafka offsets emits the same incident identity again.
 
-Run the decoder, timestamp, window, deduplication, and incident tests with `./mvnw -f streaming/pom.xml test`.
+Run the Flink tests, including rejection metadata and timestamp checks, with `./mvnw -f streaming/pom.xml test`.

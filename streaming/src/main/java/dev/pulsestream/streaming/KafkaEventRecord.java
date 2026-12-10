@@ -10,7 +10,7 @@ import org.apache.flink.util.Collector;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.record.TimestampType;
 
-public record KafkaEventRecord(String payload, Instant appendedAt) {
+public record KafkaEventRecord(String topic, int partition, long offset, String payload, Instant appendedAt) {
 
 	static final class Deserializer implements KafkaRecordDeserializationSchema<KafkaEventRecord> {
 
@@ -25,7 +25,8 @@ public record KafkaEventRecord(String payload, Instant appendedAt) {
 			if (record.timestampType() == TimestampType.LOG_APPEND_TIME && record.timestamp() >= 0) {
 				appendedAt = Instant.ofEpochMilli(record.timestamp());
 			}
-			output.collect(new KafkaEventRecord(payload, appendedAt));
+			output.collect(
+					new KafkaEventRecord(record.topic(), record.partition(), record.offset(), payload, appendedAt));
 		}
 
 		@Override

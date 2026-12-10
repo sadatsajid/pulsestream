@@ -3,14 +3,15 @@ package dev.pulsestream.streaming;
 import java.io.Serial;
 
 import org.apache.flink.api.common.functions.OpenContext;
-import org.apache.flink.api.common.typeinfo.Types;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.streaming.api.functions.ProcessFunction;
 import org.apache.flink.util.Collector;
 import org.apache.flink.util.OutputTag;
 
 final class DecodePulseStreamEvents extends ProcessFunction<KafkaEventRecord, PulseStreamEvent> {
 
-	static final OutputTag<String> REJECTED = new OutputTag<>("rejected-events", Types.STRING);
+	static final OutputTag<RejectedKafkaEvent> REJECTED = new OutputTag<>("rejected-events",
+			TypeInformation.of(RejectedKafkaEvent.class));
 
 	@Serial
 	private static final long serialVersionUID = 1L;
@@ -33,7 +34,8 @@ final class DecodePulseStreamEvents extends ProcessFunction<KafkaEventRecord, Pu
 			EventTimestampPolicy.validate(event.occurredAt(), record.appendedAt());
 		}
 		catch (IllegalArgumentException failure) {
-			context.output(REJECTED, failure.getMessage());
+			context.output(REJECTED,
+					new RejectedKafkaEvent(record.topic(), record.partition(), record.offset(), failure.getMessage()));
 			return;
 		}
 
