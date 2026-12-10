@@ -46,10 +46,12 @@ public final class ReadPulseStreamEvent {
 				.map(event -> "DUPLICATE eventId=" + event.eventId());
 		var windows = ServiceErrorWindows.count(uniqueEvents).name("Count service errors by minute");
 		var counts = windows.map(count -> "ERROR_COUNT " + count);
+		var incidents = ErrorIncidentRule.detect(windows).name("Detect service incidents")
+				.map(incident -> "INCIDENT " + incident);
 		var lateErrors = uniqueEvents.getSideOutput(ServiceErrorWindows.LATE_ERRORS)
 				.union(windows.getSideOutput(ServiceErrorWindows.LATE_ERRORS)).map(event -> "LATE_ERROR " + event);
-		try (var records = accepted.union(rejected, counts, duplicates, lateErrors)
-				.executeAndCollect("Count PulseStream errors")) {
+		try (var records = accepted.union(rejected, counts, incidents, duplicates, lateErrors)
+				.executeAndCollect("Detect PulseStream incidents")) {
 			if (!records.hasNext()) {
 				throw new IllegalStateException("No event found at offset " + offset + " in " + partition);
 			}
