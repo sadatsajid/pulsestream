@@ -277,3 +277,13 @@ python3 scripts/check-alert-delivery.py
 ```
 
 The test starts Prometheus with its normal rule configuration and leaves the JobManager endpoint unavailable. After the webhook receives `FlinkCheckpointsStalled` as `firing`, a test endpoint begins serving a fresh checkpoint timestamp. The test verifies a `resolved` webhook for the same alert fingerprint.
+
+## View the pipeline dashboard
+
+The `flink` Compose profile provisions the [PulseStream Pipeline dashboard](http://localhost:3000/d/pulsestream-pipeline/pulsestream-pipeline). It is available on localhost as a read-only viewer. Set `PULSESTREAM_GRAFANA_PORT` to change the host port.
+
+- **Kafka** shows lag by consumer group and topic beside the exporter’s scrape status. Zero means Kafka is caught up to the committed offset. A gap means Grafana received no lag sample.
+- **Flink checkpoints** shows checkpoint age and duration, the latest completed checkpoint ID, failures, and the last restore. The checkpoint-age chart marks the stall rule’s 60-second threshold.
+- **PostgreSQL incident writes** shows inserts, replay conflicts, and write failures for active writers alongside the retained SQL failure timestamp. The writer counters can reset during recovery.
+
+Run `python3 scripts/check-grafana-dashboard.py` to check provisioning and query every panel through Grafana in an isolated Compose project.
