@@ -1,6 +1,6 @@
 # PulseStream
 
-PulseStream is a learning project for real-time incident detection. The Spring Boot service validates event payloads over HTTP. This checkpoint uses synthetic events and does not publish or store them.
+PulseStream is a learning project for real-time incident detection. Spring Boot validates events and publishes them to Kafka. A local Flink job reads one event from the Kafka log.
 
 ## Run locally
 
@@ -42,3 +42,73 @@ curl -i http://127.0.0.1:8080/events/validate \
 ```
 
 Expect HTTP `204` with an empty response. Change `"level": "ERROR"` to `"level": 2` and expect HTTP `400`. The endpoint checks the payload without storing it.
+
+## Local Kafka exercise
+
+Start Docker, then run the broker and create the topic explicitly:
+
+```sh
+docker compose up -d kafka
+topic=pulsestream.events.v1
+docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server localhost:9092 --create --if-not-exists \
+  --topic "$topic" --partitions 1 --replication-factor 1
+```
+
+The broker listens on `localhost:9092` and stores its log in the named `kafka-data` volume. The broker and the KRaft controller share one process locally. This setup has no broker redundancy.
+
+Capture the next offset before you send a record. Use the service name as the Kafka key so that events from the same service can be routed to the same partition when we add partitions and keep their count fixed.
+
+```sh
+next_offset="$(docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh \
+  --bootstrap-server localhost:9092 --topic "$topic" --time latest | cut -d: -f3)"
+
+event='{"eventId":"7acb8eaa-8649-4c8f-a0d7-6ac526320f95","service":"payments-api","occurredAt":"2026-01-01T12:00:15Z","level":"ERROR"}'
+printf '%s|%s\n' 'payments-api' "$event" |
+  docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
+    --bootstrap-server localhost:9092 --topic "$topic" \
+    --reader-property 'parse.key=true' --reader-property 'key.separator=|' \
+    --command-property 'acks=all'
+
+docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server localhost:9092 --topic "$topic" \
+  --partition 0 --offset "$next_offset" --max-messages 1 --timeout-ms 10000 \
+  --formatter-property 'print.key=true'
+```
+
+Expect one line with the `payments-api` key followed by the JSON payload. Kafka assigns the offset as the record's position within partition 0. Reading by offset lets you find the same record again.
+
+Use `docker compose stop kafka` to stop the broker and retain its data.
+
+## Publish through Spring Boot
+
+Start Kafka and create the topic as shown above, then start the Spring Boot service. Submit an event to its publishing endpoint:
+
+```sh
+curl -i http://127.0.0.1:8080/events \
+  -H 'Content-Type: application/json' \
+  --data '{
+    "eventId": "ccc62d95-c410-4b04-8fe1-3b80976fb647",
+    "service": "payments-api",
+    "occurredAt": "2026-01-01T12:00:16Z",
+    "level": "ERROR"
+  }'
+```
+
+| Response | Meaning |
+| --- | --- |
+| `202 Accepted` | Kafka acknowledged the record in `pulsestream.events.v1`. Stream processing is a later step. |
+| `400 Bad Request` | The payload failed parsing or validation before publishing. |
+| `503 Service Unavailable` | The service could not confirm Kafka delivery. If you retry, reuse the original `eventId`. |
+
+The producer uses the `service` field as the Kafka key and sends the validated event as JSON. With `acks=all`, Kafka waits for all in-sync replicas to acknowledge the record. The local topic has one replica.
+
+## Read one event with Flink
+
+Start Kafka and write an event using either publishing exercise above. From the repository root, run the Flink job with the offset to read. On a fresh topic, the first record has offset `0`:
+
+```sh
+./mvnw -f streaming/pom.xml -Devent.offset=0 compile exec:exec
+```
+
+The job starts an embedded Flink MiniCluster. It reads partition `0` of `pulsestream.events.v1` on `localhost:9092`. The requested offset is inclusive and the next offset is exclusive. Expect one line of event JSON, then the job exits. This lets you rerun the same read independently of the producer.
