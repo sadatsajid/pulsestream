@@ -1,13 +1,8 @@
 package dev.pulsestream.streaming;
 
-import java.util.Map;
-import java.util.Set;
+import java.nio.file.Path;
 
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
-import org.apache.flink.connector.kafka.source.KafkaSource;
-import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
-import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
-import org.apache.kafka.clients.consumer.OffsetResetStrategy;
 import org.apache.kafka.common.TopicPartition;
 
 public final class ReadPulseStreamEvent {
@@ -26,43 +21,21 @@ public final class ReadPulseStreamEvent {
 		if (endOffset <= offset) {
 			throw new IllegalArgumentException("-Devent.end-offset must be greater than -Devent.offset");
 		}
-		var source = KafkaSource.<KafkaEventRecord>builder()
-			.setBootstrapServers("localhost:9092")
-			.setPartitions(Set.of(partition))
-			.setStartingOffsets(OffsetsInitializer.offsets(Map.of(partition, offset), OffsetResetStrategy.NONE))
-			.setBounded(OffsetsInitializer.offsets(Map.of(partition, endOffset), OffsetResetStrategy.NONE))
-			.setDeserializer(new KafkaEventRecord.Deserializer())
-			.build();
+		var source = IncidentPipeline.replaySource("localhost:9092", partition, offset, endOffset);
 
-		var environment = StreamExecutionEnvironment.createLocalEnvironment(1);
-		var stream = environment.fromSource(source, WatermarkStrategy.noWatermarks(), "PulseStream Kafka events");
-		var events = stream.process(new DecodePulseStreamEvents()).name("Decode PulseStream events");
-		var accepted = events.map(event -> "ACCEPTED " + event);
-		var rejected = events.getSideOutput(DecodePulseStreamEvents.REJECTED)
-			.map(event -> "REJECTED topic=%s partition=%d offset=%d reason=%s".formatted(event.topic(),
-					event.partition(), event.offset(), event.reason()));
-		var timedEvents = events.assignTimestampsAndWatermarks(ServiceErrorWindows.eventTime());
-		var uniqueEvents = timedEvents.keyBy(PulseStreamEvent::eventId)
-			.process(new DeduplicatePulseStreamEvents())
-			.name("Deduplicate events by ID");
-		var duplicates = uniqueEvents.getSideOutput(DeduplicatePulseStreamEvents.DUPLICATES)
-			.map(event -> "DUPLICATE eventId=" + event.eventId());
-		var windows = ServiceErrorWindows.count(uniqueEvents).name("Count service errors by minute");
-		var counts = windows.map(count -> "ERROR_COUNT " + count);
-		var incidentEvents = ErrorIncidentRule.detect(windows).name("Detect service incidents");
 		var settings = System.getenv();
-		incidentEvents
+		var checkpointDirectory = Path.of(settings.getOrDefault("PULSESTREAM_CHECKPOINT_DIR", "target/checkpoints"));
+		var environment = LocalIncidentExecution.checkpointed(checkpointDirectory);
+		var stream = environment.fromSource(source, WatermarkStrategy.noWatermarks(), "PulseStream Kafka events");
+		var pipeline = IncidentPipeline.process(stream);
+		pipeline.incidents()
 			.sinkTo(new PostgresIncidentSink(
 					settings.getOrDefault("PULSESTREAM_DB_URL", "jdbc:postgresql://localhost:55432/pulsestream"),
 					settings.getOrDefault("PULSESTREAM_DB_USER", "pulsestream"),
 					settings.getOrDefault("PULSESTREAM_DB_PASSWORD", "pulsestream")))
 			.name("Store incidents in PostgreSQL");
-		var incidents = incidentEvents.map(incident -> "INCIDENT " + incident);
-		var lateErrors = uniqueEvents.getSideOutput(ServiceErrorWindows.LATE_ERRORS)
-			.union(windows.getSideOutput(ServiceErrorWindows.LATE_ERRORS))
-			.map(event -> "LATE_ERROR " + event);
-		try (var records = accepted.union(rejected, counts, incidents, duplicates, lateErrors)
-			.executeAndCollect("Detect PulseStream incidents")) {
+		var incidents = pipeline.incidents().map(incident -> "INCIDENT " + incident);
+		try (var records = pipeline.diagnostics().union(incidents).executeAndCollect("Detect PulseStream incidents")) {
 			if (!records.hasNext()) {
 				throw new IllegalStateException("No event found at offset " + offset + " in " + partition);
 			}

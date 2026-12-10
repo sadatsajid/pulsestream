@@ -5,7 +5,7 @@
 - The root Maven project is the Java 21 Spring Boot ingestion service. It validates HTTP input and returns `202` after Kafka acknowledges publication.
 - `streaming/` is a separate Java 21 Flink build. Kafka JSON is the contract between the builds. Verify both if that contract changes.
 - Use Kafka broker append time to validate clock skew before Flink assigns event time. Keep retries on the original `eventId` and `occurredAt`. An incident is identified by `(service, windowStart)` and requires five distinct `ERROR` events in a closed UTC minute.
-- PostgreSQL stores incidents by `(service, window_start)`. Preserve the first stored row when Flink replays that key.
+- PostgreSQL stores incidents by `(service, window_start)`. A checkpoint restore can replay a write that already committed. Preserve the first stored row for that key.
 
 ## Checks
 
@@ -17,7 +17,7 @@ Run the same checks as [CI](.github/workflows/verify.yml) before publishing a co
 docker compose config --quiet
 ```
 
-Docker must be running for `verify`. The Spring build starts a disposable Kafka broker for the HTTP publication test, and the Flink build starts a disposable PostgreSQL database for the sink test. Use each build's `test` phase for checks that need no containers.
+Docker must be running for `verify`. The Spring build uses disposable Kafka for the HTTP publication test. The Flink build uses disposable Kafka and PostgreSQL for the sink and recovery tests. Use each build's `test` phase for checks that need no containers.
 
 Both Maven builds enforce Spring Java Format during `verify`. To format a module, run its command from the repository root.
 

@@ -171,4 +171,16 @@ docker compose exec -T postgres sh -c \
 
 The local writer defaults to `jdbc:postgresql://localhost:55432/pulsestream`. Set `PULSESTREAM_DB_URL`, `PULSESTREAM_DB_USER`, and `PULSESTREAM_DB_PASSWORD` to override the connection. The [initial schema](streaming/src/main/resources/db/001-create-incidents.sql) is applied when the Compose volume is first initialized.
 
-Run the Flink unit tests with `./mvnw -f streaming/pom.xml test`. With Docker running, `./mvnw -f streaming/pom.xml verify` also runs the sink replay test against a disposable PostgreSQL database.
+## Recover a failed Flink task
+
+The local job checkpoints Kafka offsets and Flink state once a second. It writes to `target/checkpoints` in the job's working directory by default. Set `PULSESTREAM_CHECKPOINT_DIR` to use another filesystem path. After a task failure, Flink makes one automatic restart with a one-second delay. A short replay can finish before the first checkpoint completes.
+
+After recovery, Flink can write an incident whose PostgreSQL insert already committed. The primary key keeps that replay from creating a second row.
+
+With Docker running, run the recovery drill against disposable Kafka and PostgreSQL containers:
+
+```sh
+./mvnw -f streaming/pom.xml -Dit.test=IncidentCheckpointRecoveryIT verify
+```
+
+The drill waits for a completed checkpoint, fails the writer after its first committed incident, and checks the resumed Kafka offset, the retried write, and both final PostgreSQL rows. The full Flink `verify` command also runs the sink replay test. Use `./mvnw -f streaming/pom.xml test` for just the unit tests.
