@@ -227,7 +227,7 @@ The drill stops the JobManager after the checkout incident commits, publishes pa
 
 ## Monitor the pipeline
 
-The `flink` Compose profile starts Prometheus and the Kafka lag exporter. Open [Prometheus](http://localhost:9090) to run the queries below. The [Targets page](http://localhost:9090/targets) lists the two Flink processes and the Kafka exporter. Set `PULSESTREAM_PROMETHEUS_PORT` to change the host port. Prometheus keeps seven days of samples in its Compose volume.
+The `flink` Compose profile starts Prometheus and the monitoring exporters. Open [Prometheus](http://localhost:9090) to run the queries below. The [Targets page](http://localhost:9090/targets) lists the two Flink processes and the Kafka lag and PostgreSQL write-failure exporters. Set `PULSESTREAM_PROMETHEUS_PORT` to change the host port. Prometheus keeps seven days of samples in its Compose volume.
 
 | Signal | PromQL | What to look for |
 | --- | --- | --- |
@@ -239,3 +239,23 @@ The `flink` Compose profile starts Prometheus and the Kafka lag exporter. Open [
 | PostgreSQL write failures | `sum(flink_taskmanager_job_task_operator_postgres_incidents_writeFailures)` | SQL write exceptions counted by the current writers. Check the TaskManager logs for the exception if a writer fails between scrapes. |
 
 The PostgreSQL counters start at zero for each writer attempt. The incident table remains the durable record. The JobManager recovery drill checks that Prometheus sees lag rise with the JobManager down, the restore timestamp and a new checkpoint after startup, and the expected insert and conflict counts.
+
+## Inspect and test the alerts
+
+The [Prometheus Alerts page](http://localhost:9090/alerts) shows pending and firing alerts. The rules run every 15 seconds in the `flink` Compose profile.
+
+| Alert | Fires when | Clears when |
+| --- | --- | --- |
+| `KafkaConsumerLagSustained` | A consumer group and topic have a nonzero committed-offset lag for one minute. | The group catches up. |
+| `FlinkCheckpointsStalled` | The single Flink job goes 30 seconds with either a checkpoint older than 60 seconds or no valid checkpoint metric. | Flink exposes a fresh completed checkpoint. |
+| `PostgresIncidentWriteFailed` | The incident writer reports a SQL error opening the writer or writing an incident in the past minute. | One minute passes without another writer failure. |
+
+The TaskManager saves the last PostgreSQL writer failure timestamp to a shared volume. Prometheus scrapes that timestamp through Node Exporter's textfile collector, so the alert can still see the failure after Flink replaces the writer. Check the TaskManager logs for the SQL exception and the incident table for the committed row. [Node Exporter textfile collector](https://github.com/prometheus/node_exporter/blob/v1.13.1/README.md#textfile-collector)
+
+Run the alert tests from the repository root:
+
+```sh
+docker compose --profile flink run --rm --no-deps \
+  -v "$PWD/monitoring/alerts.test.yml:/etc/prometheus/alerts.test.yml:ro" \
+  --entrypoint /bin/promtool prometheus test rules /etc/prometheus/alerts.test.yml
+```

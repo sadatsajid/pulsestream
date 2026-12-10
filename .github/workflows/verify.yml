@@ -34,3 +34,8 @@ jobs:
         run: docker compose --profile flink config --quiet
       - name: Validate Prometheus configuration
         run: docker compose --profile flink run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
+      - name: Test Prometheus alert rules
+        run: >-
+          docker compose --profile flink run --rm --no-deps
+          -v "$PWD/monitoring/alerts.test.yml:/etc/prometheus/alerts.test.yml:ro"
+          --entrypoint /bin/promtool prometheus test rules /etc/prometheus/alerts.test.yml

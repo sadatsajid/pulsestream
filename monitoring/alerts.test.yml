@@ -1,0 +1,108 @@
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  - name: Brief Kafka lag clears and a sustained backlog fires
+    interval: 15s
+    input_series:
+      - series: 'kminion_kafka_consumer_group_topic_lag{job="kafka-lag",group_id="pulsestream-incidents",topic_name="pulsestream.events.v1"}'
+        values: '0 2 0 0 3+0x5 0'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: KafkaConsumerLagSustained
+        exp_alerts: []
+      - eval_time: 1m45s
+        alertname: KafkaConsumerLagSustained
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: KafkaConsumerLagSustained
+        exp_alerts:
+          - exp_labels:
+              job: kafka-lag
+              group_id: pulsestream-incidents
+              topic_name: pulsestream.events.v1
+              severity: warning
+            exp_annotations:
+              summary: Kafka consumer lag has persisted for one minute
+              description: Consumer group pulsestream-incidents has a backlog on pulsestream.events.v1.
+      - eval_time: 2m30s
+        alertname: KafkaConsumerLagSustained
+        exp_alerts: []
+  - name: A stale Flink checkpoint fires and a new checkpoint clears it
+    interval: 15s
+    input_series:
+      - series: 'flink_jobmanager_job_lastCheckpointCompletedTimestamp{job="flink-jobmanager",job_id="pipeline"}'
+        values: '15000+0x8 stale 150000'
+    alert_rule_test:
+      - eval_time: 1m45s
+        alertname: FlinkCheckpointsStalled
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: FlinkCheckpointsStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: Flink checkpoint progress has stalled
+              description: Check the JobManager target and the latest completed checkpoint in the Flink UI.
+      - eval_time: 2m15s
+        alertname: FlinkCheckpointsStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: Flink checkpoint progress has stalled
+              description: Check the JobManager target and the latest completed checkpoint in the Flink UI.
+      - eval_time: 2m30s
+        alertname: FlinkCheckpointsStalled
+        exp_alerts: []
+  - name: A job that has never checkpointed fires after the startup grace period
+    interval: 15s
+    input_series:
+      - series: 'flink_jobmanager_job_lastCheckpointCompletedTimestamp{job="flink-jobmanager",job_id="pipeline"}'
+        values: '-1 -1 -1 45000'
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: FlinkCheckpointsStalled
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: FlinkCheckpointsStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: Flink checkpoint progress has stalled
+              description: Check the JobManager target and the latest completed checkpoint in the Flink UI.
+      - eval_time: 45s
+        alertname: FlinkCheckpointsStalled
+        exp_alerts: []
+  - name: A PostgreSQL write failure survives a missing scrape and clears after one minute
+    interval: 15s
+    input_series:
+      - series: 'pulsestream_postgres_last_write_failure_timestamp_seconds{job="postgres-write-failures"}'
+        values: '_ _ 30 30 stale _ _'
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: PostgresIncidentWriteFailed
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: PostgresIncidentWriteFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: The PostgreSQL incident writer reported a failure
+              description: Check the TaskManager logs and whether incidents are committing in PostgreSQL.
+      - eval_time: 1m15s
+        alertname: PostgresIncidentWriteFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: The PostgreSQL incident writer reported a failure
+              description: Check the TaskManager logs and whether incidents are committing in PostgreSQL.
+      - eval_time: 1m30s
+        alertname: PostgresIncidentWriteFailed
+        exp_alerts: []

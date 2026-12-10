@@ -135,6 +135,25 @@ services:
     command: ["taskmanager"]
     depends_on:
       - flink-jobmanager
+    environment:
+      <<: *flink-environment
+      PULSESTREAM_POSTGRES_FAILURE_METRICS_DIR: /opt/flink/postgres-write-metrics
+    volumes:
+      - flink-checkpoints:/opt/flink/checkpoints
+      - postgres-write-metrics:/opt/flink/postgres-write-metrics
+
+  postgres-write-exporter:
+    image: prom/node-exporter:v1.13.1
+    profiles: [flink]
+    restart: unless-stopped
+    depends_on:
+      - flink-taskmanager
+    command:
+      - --collector.disable-defaults
+      - --collector.textfile
+      - --collector.textfile.directory=/metrics
+    volumes:
+      - postgres-write-metrics:/metrics:ro
 
   prometheus:
     image: prom/prometheus:v3.16.0
@@ -148,6 +167,7 @@ services:
       - --storage.tsdb.retention.time=7d
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus-data:/prometheus
 
   kafka-lag-exporter:
@@ -168,3 +188,4 @@ volumes:
   flink-checkpoints:
   zookeeper-data:
   prometheus-data:
+  postgres-write-metrics:

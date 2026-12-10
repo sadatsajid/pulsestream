@@ -1,0 +1,30 @@
+groups:
+  - name: pulsestream
+    rules:
+      - alert: KafkaConsumerLagSustained
+        expr: kminion_kafka_consumer_group_topic_lag{job="kafka-lag"} > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Kafka consumer lag has persisted for one minute
+          description: Consumer group {{ $labels.group_id }} has a backlog on {{ $labels.topic_name }}.
+      - alert: FlinkCheckpointsStalled
+        # The single-job alert keeps the same labels if checkpoint metrics disappear.
+        expr: |
+          (time() - max(flink_jobmanager_job_lastCheckpointCompletedTimestamp{job="flink-jobmanager"} > 0) / 1000 > 60)
+          or sum(absent(flink_jobmanager_job_lastCheckpointCompletedTimestamp{job="flink-jobmanager"} > 0))
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: Flink checkpoint progress has stalled
+          description: Check the JobManager target and the latest completed checkpoint in the Flink UI.
+      - alert: PostgresIncidentWriteFailed
+        expr: |
+          time() - max(max_over_time(pulsestream_postgres_last_write_failure_timestamp_seconds{job="postgres-write-failures"}[1m])) < 60
+        labels:
+          severity: warning
+        annotations:
+          summary: The PostgreSQL incident writer reported a failure
+          description: Check the TaskManager logs and whether incidents are committing in PostgreSQL.

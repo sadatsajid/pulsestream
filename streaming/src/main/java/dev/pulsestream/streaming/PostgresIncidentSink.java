@@ -2,9 +2,14 @@ package dev.pulsestream.streaming;
 
 import java.io.IOException;
 import java.io.Serial;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Map;
 
@@ -57,8 +62,41 @@ final class PostgresIncidentSink implements Sink<ServiceIncident> {
 			return new IncidentWriter(dataSource.getConnection(), metrics);
 		}
 		catch (SQLException failure) {
-			throw new IOException("Could not open the PostgreSQL incident writer", failure);
+			throw writerFailure("Could not open the PostgreSQL incident writer", failure);
 		}
+	}
+
+	private static IOException writerFailure(String message, SQLException cause) {
+		var failure = new IOException(message, cause);
+		String metricsDirectory = System.getenv("PULSESTREAM_POSTGRES_FAILURE_METRICS_DIR");
+		if (metricsDirectory == null) {
+			return failure;
+		}
+		// Keep the timestamp available to Prometheus after Flink closes the failed
+		// writer.
+		try {
+			var directory = Path.of(metricsDirectory);
+			var readable = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-r--r--"));
+			var temporary = Files.createTempFile(directory, "postgres-write-failure-", ".tmp", readable);
+			try {
+				Files.writeString(temporary,
+						"""
+								# HELP pulsestream_postgres_last_write_failure_timestamp_seconds Unix time of the last PostgreSQL incident writer failure.
+								# TYPE pulsestream_postgres_last_write_failure_timestamp_seconds gauge
+								pulsestream_postgres_last_write_failure_timestamp_seconds %d
+								"""
+							.formatted(Instant.now().getEpochSecond()));
+				Files.move(temporary, directory.resolve("postgres-write-failure.prom"), StandardCopyOption.ATOMIC_MOVE,
+						StandardCopyOption.REPLACE_EXISTING);
+			}
+			finally {
+				Files.deleteIfExists(temporary);
+			}
+		}
+		catch (IOException | IllegalArgumentException | UnsupportedOperationException metricFailure) {
+			failure.addSuppressed(metricFailure);
+		}
+		return failure;
 	}
 
 	private static final class IncidentWriter implements SinkWriter<ServiceIncident> {
@@ -109,7 +147,7 @@ final class PostgresIncidentSink implements Sink<ServiceIncident> {
 			}
 			catch (SQLException failure) {
 				writeFailures.inc();
-				throw new IOException("Could not persist incident in PostgreSQL", failure);
+				throw writerFailure("Could not persist incident in PostgreSQL", failure);
 			}
 		}
 
