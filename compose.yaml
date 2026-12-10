@@ -20,5 +20,23 @@ services:
     volumes:
       - kafka-data:/var/lib/kafka/data
 
+  postgres:
+    image: postgres:18.7-alpine
+    ports:
+      - "127.0.0.1:55432:5432"
+    environment:
+      POSTGRES_DB: pulsestream
+      POSTGRES_USER: ${PULSESTREAM_DB_USER:-pulsestream}
+      POSTGRES_PASSWORD: ${PULSESTREAM_DB_PASSWORD:-pulsestream}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./streaming/src/main/resources/db/001-create-incidents.sql:/docker-entrypoint-initdb.d/001-create-incidents.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
 volumes:
   kafka-data:
+  postgres-data:

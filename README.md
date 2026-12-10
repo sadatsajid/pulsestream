@@ -1,6 +1,6 @@
 # PulseStream
 
-PulseStream is a learning project for real-time incident detection. Spring Boot validates events and publishes them to Kafka. A local Flink job decodes events, counts distinct errors, and emits incidents per service and minute.
+PulseStream is a learning project for real-time incident detection. Spring Boot validates events and publishes them to Kafka. A local Flink job counts distinct errors and persists incidents per service and minute in PostgreSQL.
 
 See [AGENTS.md](AGENTS.md) for the project conventions, formatter commands, CI checks, and repo skills.
 
@@ -120,7 +120,7 @@ With Docker running, `./mvnw verify` runs the Kafka integration test. It starts 
 
 ## Decode Kafka events with Flink
 
-Start Kafka and write an event using either publishing exercise above. From the repository root, run the Flink job with the offset to read. On a fresh topic, the first record has offset `0`:
+Start Kafka and write an event using either publishing exercise above. Start the incident database with `docker compose up -d --wait postgres`. From the repository root, run the Flink job with the offset to read. On a fresh topic, the first record has offset `0`:
 
 ```sh
 ./mvnw -f streaming/pom.xml -Devent.offset=0 compile exec:exec
@@ -158,6 +158,17 @@ Before grouping errors by service, Flink keys the decoded events by `eventId`. T
 
 When a minute closes, Flink emits one `INCIDENT` for a service if its final count is at least five distinct `ERROR` events. Four distinct errors plus any number of retries stay below the threshold. Each incident includes the service, UTC window bounds, and distinct error count.
 
-The pair `(service, windowStart)` identifies the incident. The local job prints results to the terminal, so replaying the same Kafka offsets emits the same incident identity again.
+## Store incidents in PostgreSQL
 
-Run the Flink tests, including rejection metadata and timestamp checks, with `./mvnw -f streaming/pom.xml test`.
+PostgreSQL uses `(service, window_start)` as the primary key. The Flink writer inserts each incident as it arrives and keeps the stored row if that key already exists. A replay can print the incident again while PostgreSQL still holds one row for the service and minute.
+
+Inspect the rows in the local database:
+
+```sh
+docker compose exec -T postgres sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT service, window_start, window_end, error_count FROM incidents ORDER BY window_start, service"'
+```
+
+The local writer defaults to `jdbc:postgresql://localhost:55432/pulsestream`. Set `PULSESTREAM_DB_URL`, `PULSESTREAM_DB_USER`, and `PULSESTREAM_DB_PASSWORD` to override the connection. The [initial schema](streaming/src/main/resources/db/001-create-incidents.sql) is applied when the Compose volume is first initialized.
+
+Run the Flink unit tests with `./mvnw -f streaming/pom.xml test`. With Docker running, `./mvnw -f streaming/pom.xml verify` also runs the sink replay test against a disposable PostgreSQL database.

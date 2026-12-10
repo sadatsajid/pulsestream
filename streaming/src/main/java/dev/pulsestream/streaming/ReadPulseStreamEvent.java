@@ -49,9 +49,15 @@ public final class ReadPulseStreamEvent {
 			.map(event -> "DUPLICATE eventId=" + event.eventId());
 		var windows = ServiceErrorWindows.count(uniqueEvents).name("Count service errors by minute");
 		var counts = windows.map(count -> "ERROR_COUNT " + count);
-		var incidents = ErrorIncidentRule.detect(windows)
-			.name("Detect service incidents")
-			.map(incident -> "INCIDENT " + incident);
+		var incidentEvents = ErrorIncidentRule.detect(windows).name("Detect service incidents");
+		var settings = System.getenv();
+		incidentEvents
+			.sinkTo(new PostgresIncidentSink(
+					settings.getOrDefault("PULSESTREAM_DB_URL", "jdbc:postgresql://localhost:55432/pulsestream"),
+					settings.getOrDefault("PULSESTREAM_DB_USER", "pulsestream"),
+					settings.getOrDefault("PULSESTREAM_DB_PASSWORD", "pulsestream")))
+			.name("Store incidents in PostgreSQL");
+		var incidents = incidentEvents.map(incident -> "INCIDENT " + incident);
 		var lateErrors = uniqueEvents.getSideOutput(ServiceErrorWindows.LATE_ERRORS)
 			.union(windows.getSideOutput(ServiceErrorWindows.LATE_ERRORS))
 			.map(event -> "LATE_ERROR " + event);
