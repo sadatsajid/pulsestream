@@ -39,3 +39,7 @@ jobs:
           docker compose --profile flink run --rm --no-deps
           -v "$PWD/monitoring/alerts.test.yml:/etc/prometheus/alerts.test.yml:ro"
           --entrypoint /bin/promtool prometheus test rules /etc/prometheus/alerts.test.yml
+      - name: Validate Alertmanager configuration
+        run: docker compose --profile flink run --rm --no-deps --entrypoint /bin/amtool alertmanager check-config /etc/alertmanager/alertmanager.yml
+      - name: Verify firing and resolved webhook delivery
+        run: python3 scripts/check-alert-delivery.py

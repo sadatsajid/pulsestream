@@ -259,3 +259,21 @@ docker compose --profile flink run --rm --no-deps \
   -v "$PWD/monitoring/alerts.test.yml:/etc/prometheus/alerts.test.yml:ro" \
   --entrypoint /bin/promtool prometheus test rules /etc/prometheus/alerts.test.yml
 ```
+
+## Receive alert notifications
+
+The `flink` Compose profile sends firing and resolved alerts from Prometheus to [Alertmanager](http://localhost:9093). Alertmanager groups notifications by alert name and, for Kafka lag, by consumer group and topic. The default receiver is a local webhook that logs each delivery. Set `PULSESTREAM_ALERTMANAGER_PORT` to change the host port. [Alertmanager routing and webhooks](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config)
+
+See deliveries in the webhook logs:
+
+```sh
+docker compose --profile flink logs --no-log-prefix -f alert-webhook
+```
+
+Verify both notifications in an isolated Compose project:
+
+```sh
+python3 scripts/check-alert-delivery.py
+```
+
+The test starts Prometheus with its normal rule configuration and leaves the JobManager endpoint unavailable. After the webhook receives `FlinkCheckpointsStalled` as `firing`, a test endpoint begins serving a fresh checkpoint timestamp. The test verifies a `resolved` webhook for the same alert fingerprint.
