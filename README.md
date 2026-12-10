@@ -2,6 +2,8 @@
 
 PulseStream is a learning project for real-time incident detection. Spring Boot validates events and publishes them to Kafka. A local Flink job decodes events, counts distinct errors, and emits incidents per service and minute.
 
+See [AGENTS.md](AGENTS.md) for the project conventions, formatter commands, CI checks, and repo skills.
+
 ## Run locally
 
 Install Java 21. The Maven Wrapper supplies Maven. Run the tests, then start the service on the loopback interface:
