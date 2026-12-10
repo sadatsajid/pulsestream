@@ -45,3 +45,5 @@ jobs:
         run: python3 scripts/check-alert-delivery.py
       - name: Verify the Grafana dashboard
         run: python3 scripts/check-grafana-dashboard.py
+      - name: Verify pipeline catch-up under load
+        run: python3 scripts/check-pipeline-load.py

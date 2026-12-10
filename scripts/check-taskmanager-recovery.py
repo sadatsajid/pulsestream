@@ -2,23 +2,14 @@
 """Exercise a Flink process failure in a disposable Compose project."""
 
 import argparse
-import json
-import os
-import socket
-import subprocess
-import time
 import uuid
-from contextlib import ExitStack
-from pathlib import Path
-from urllib.error import URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+
+from pipeline_drill import KAFKA, PipelineDrill, get_json, wait_for
 
 
-ROOT = Path(__file__).resolve().parents[1]
 TOPIC = "pulsestream.recovery-test"
 GROUP = "pulsestream-recovery-test"
-KAFKA = "kafka:29092"
 LAG = f'kminion_kafka_consumer_group_topic_lag{{group_id="{GROUP}",topic_name="{TOPIC}"}}'
 CHECKPOINT_ID = "flink_jobmanager_job_lastCompletedCheckpointId"
 RESTORE_TIMESTAMP = "flink_jobmanager_job_lastCheckpointRestoreTimestamp"
@@ -38,74 +29,16 @@ def event(service, minute, second, level="ERROR"):
     }
 
 
-def wait_for(description, check, timeout=75):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        result = check()
-        if result:
-            return result
-        time.sleep(0.5)
-    raise RuntimeError(f"Timed out waiting for {description}")
-
-
-class RecoveryDrill:
+class RecoveryDrill(PipelineDrill):
     def __init__(self, component):
+        # Trigger a checkpoint explicitly so the test controls what gets replayed.
+        super().__init__("recovery", TOPIC, GROUP, checkpoint_interval_ms=600000)
         self.component = component
-        project = f"pulsestream-recovery-{uuid.uuid4().hex[:8]}"
-        self.env = {
-            **os.environ,
-            "PULSESTREAM_KAFKA_TOPIC": TOPIC,
-            "PULSESTREAM_KAFKA_GROUP_ID": GROUP,
-            # Trigger a checkpoint explicitly so the test controls what gets replayed.
-            "PULSESTREAM_CHECKPOINT_INTERVAL_MS": "600000",
-        }
-        with ExitStack() as sockets:
-            for setting in ("PULSESTREAM_KAFKA_PORT", "PULSESTREAM_DB_PORT",
-                            "PULSESTREAM_FLINK_PORT", "PULSESTREAM_PROMETHEUS_PORT"):
-                port = sockets.enter_context(socket.socket())
-                port.bind(("127.0.0.1", 0))
-                self.env[setting] = str(port.getsockname()[1])
-        self.rest_port = self.env["PULSESTREAM_FLINK_PORT"]
-        self.prometheus_port = self.env["PULSESTREAM_PROMETHEUS_PORT"]
-        self.command = ["docker", "compose", "--project-name", project, "--profile", "flink"]
-
-    def compose(self, *args, stdin=None, capture=True, check=True, timeout=60):
-        return subprocess.run(
-            [*self.command, *args],
-            cwd=ROOT,
-            env=self.env,
-            input=stdin,
-            text=True,
-            stdout=subprocess.PIPE if capture else None,
-            check=check,
-            timeout=timeout,
-        ).stdout
-
-    def rest(self, route, payload=None):
-        request = Request(
-            f"http://127.0.0.1:{self.rest_port}{route}",
-            data=json.dumps(payload).encode() if payload is not None else None,
-            headers={"Content-Type": "application/json"},
-        )
-        with urlopen(request, timeout=3) as response:
-            return json.load(response)
-
-    def running_job(self):
-        try:
-            jobs = self.rest("/jobs/overview")["jobs"]
-        except (URLError, ConnectionError, TimeoutError):
-            return None
-        for job in jobs:
-            tasks = job["tasks"]
-            if job["state"] == "RUNNING" and tasks["running"] == tasks["total"]:
-                return job["jid"]
-        return None
 
     def metric(self, expression):
         query = urlencode({"query": expression})
         url = f"http://127.0.0.1:{self.prometheus_port}/api/v1/query?{query}"
-        with urlopen(url, timeout=3) as response:
-            samples = json.load(response)["data"]["result"]
+        samples = get_json(url)["data"]["result"]
         if len(samples) > 1:
             raise ValueError(f"Expected one metric series for {expression}, got {samples}")
         return float(samples[0]["value"][1]) if samples else None
@@ -121,26 +54,6 @@ class RecoveryDrill:
             wait_for(description, matches)
         except RuntimeError as error:
             raise RuntimeError(f"{error}. Expected {expected}, got {actual}") from error
-
-    def sql(self, statement):
-        return self.compose(
-            "exec", "-T", "postgres", "sh", "-c",
-            'PGTZ=UTC psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -XAt -v ON_ERROR_STOP=1',
-            stdin=statement,
-        ).splitlines()
-
-    def publish(self, records):
-        self.compose(
-            "exec", "-T", "kafka", "/opt/kafka/bin/kafka-console-producer.sh",
-            "--bootstrap-server", KAFKA, "--topic", TOPIC, "--producer-property", "acks=all",
-            stdin="".join(json.dumps(record) + "\n" for record in records),
-        )
-
-    def incident_rows(self):
-        return self.sql("""
-            SELECT service, window_start, window_end, error_count
-            FROM incidents ORDER BY window_start, service;
-        """)
 
     def checkpoint_prefix(self, route, prefix_size):
         trigger = self.rest(route, {"checkpointType": "CONFIGURED"})["request-id"]

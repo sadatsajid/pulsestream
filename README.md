@@ -282,8 +282,20 @@ The test starts Prometheus with its normal rule configuration and leaves the Job
 
 The `flink` Compose profile provisions the [PulseStream Pipeline dashboard](http://localhost:3000/d/pulsestream-pipeline/pulsestream-pipeline). It is available on localhost as a read-only viewer. Set `PULSESTREAM_GRAFANA_PORT` to change the host port.
 
-- **Kafka** shows lag by consumer group and topic beside the exporter’s scrape status. Zero means Kafka is caught up to the committed offset. A gap means Grafana received no lag sample.
+- **Kafka** shows lag by consumer group and topic beside the exporter’s scrape status. Zero means the group’s committed offset has reached Kafka’s end offset. A gap means Grafana received no lag sample.
 - **Flink checkpoints** shows checkpoint age and duration, the latest completed checkpoint ID, failures, and the last restore. The checkpoint-age chart marks the stall rule’s 60-second threshold.
 - **PostgreSQL incident writes** shows inserts, replay conflicts, and write failures for active writers alongside the retained SQL failure timestamp. The writer counters can reset during recovery.
 
 Run `python3 scripts/check-grafana-dashboard.py` to check provisioning and query every panel through Grafana in an isolated Compose project.
+
+## Run the pipeline load drill
+
+```sh
+python3 scripts/check-pipeline-load.py --keep-running
+```
+
+The drill starts a separate Compose project and sends a 1,548-record burst directly to its Kafka test topic. That includes 258 retries. Two below-threshold windows have four distinct errors each and should produce no incident. A test-only PostgreSQL trigger adds 60 ms per insert to make the backlog visible while Flink runs.
+
+The drill checks the dashboard’s actual queries for lag rising above zero, a new completed checkpoint, and lag returning to zero. It then compares all PostgreSQL rows with the expected 256 incidents, including each service, window, and distinct error count. Grafana must also show 256 inserts, zero conflicts, and zero write failures.
+
+Use the printed dashboard link to inspect the exact time range. The drill also prints a cleanup command for its isolated project when you use `--keep-running`. Without that flag, it removes its own stack on exit. GitHub Actions runs the drill with automatic cleanup.
