@@ -1,0 +1,10 @@
+services:
+  flink-jobmanager:
+    command:
+      - standalone-job
+      - --job-classname
+      - dev.pulsestream.streaming.StreamPulseStreamIncidents
+      - --job-id
+      - "${PULSESTREAM_FLINK_JOB_ID:?Set the new Flink job ID}"
+      - --fromSavepoint
+      - "${PULSESTREAM_FLINK_SAVEPOINT:?Set the mounted savepoint URI}"
