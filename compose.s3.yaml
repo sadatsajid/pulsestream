@@ -1,0 +1,42 @@
+x-flink-s3: &flink-s3
+  environment:
+    ENABLE_BUILT_IN_PLUGINS: flink-s3-fs-hadoop-2.3.1.jar
+  entrypoint:
+    - /bin/sh
+    - -ec
+    - |
+      export FLINK_PROPERTIES="$$FLINK_PROPERTIES
+      execution.checkpointing.dir: s3://pulsestream-flink-state/checkpoints
+      execution.checkpointing.savepoint-dir: s3://pulsestream-flink-state/savepoints
+      high-availability.cluster-id: ${PULSESTREAM_FLINK_CLUSTER_ID:-/pulsestream-s3}
+      high-availability.storageDir: s3://pulsestream-flink-state/ha
+      s3.endpoint: http://localstack:4566
+      s3a.endpoint.region: us-east-1
+      s3.path-style-access: true
+      s3.access-key: test
+      s3.secret-key: test"
+      exec /docker-entrypoint.sh "$$@"
+    - --
+
+services:
+  localstack:
+    image: localstack/localstack:4.14.0
+    profiles: [flink]
+    environment:
+      SERVICES: s3
+    volumes:
+      - ./streaming/localstack/create-state-bucket.sh:/etc/localstack/init/ready.d/create-state-bucket.sh:ro
+    healthcheck:
+      test: ["CMD", "awslocal", "s3api", "head-bucket", "--bucket", "pulsestream-flink-state"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  flink-jobmanager:
+    <<: *flink-s3
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  flink-taskmanager:
+    <<: *flink-s3

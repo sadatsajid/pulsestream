@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Rescale a running one-partition deployment with a Flink savepoint."""
 
+import argparse
 import uuid
 
 from pipeline_drill import KAFKA, PipelineDrill, wait_for
@@ -51,12 +52,13 @@ def stop_with_savepoint(drill, job):
     output = drill.compose(
         "exec", "-T", "flink-taskmanager", "/opt/flink/bin/flink", "stop",
         "-Dhigh-availability.type=none", "-m", "flink-jobmanager:8081",
-        "--type", "canonical", "--savepointPath", "file:///opt/flink/checkpoints/rescale", job,
+        "--type", "canonical", job,
     )
     completion = "Savepoint completed. Path: "
     paths = [line[len(completion):] for line in output.splitlines() if line.startswith(completion)]
     if len(paths) != 1 or not paths[0]:
         raise RuntimeError(f"Flink did not report a completed savepoint path: {output}")
+    drill.verify_snapshot(paths[0], "savepoints")
     drill.compose("stop", *FLINK, capture=False)
     return paths[0]
 
@@ -141,20 +143,26 @@ def run(drill):
     wait_for("the rescaled job to restart normally", lambda: drill.running_job() == RESCALED_JOB)
     require_parallelism(drill, RESCALED_JOB, 2)
     recovered = drill.rest(checkpoints)["latest"]["restored"]
-    if not recovered or recovered["is_savepoint"] or recovered["id"] < before_restart:
-        raise RuntimeError(f"Expected recovery from a rescaled checkpoint, got {recovered}")
+    scheme = "s3" if drill.s3 else "file"
+    if (not recovered or recovered["is_savepoint"] or recovered["id"] < before_restart
+            or not (recovered["external_path"] or "").startswith(f"{scheme}:")):
+        raise RuntimeError(f"Expected recovery from a rescaled {scheme} checkpoint, got {recovered}")
     verify_writes(drill)
     print(f"Normal restart restored rescaled checkpoint {recovered['id']}. Final PostgreSQL rows:", flush=True)
     print(*drill.incident_rows(), sep="\n")
 
 
 def main():
-    drill = PipelineDrill("rescale", TOPIC, GROUP, checkpoint_interval_ms=1000)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--s3", action="store_true", help="Opt in to the LocalStack S3 Compose override")
+    args = parser.parse_args()
+    drill = PipelineDrill("rescale", TOPIC, GROUP, checkpoint_interval_ms=1000, s3=args.s3)
     drill.env.update(PULSESTREAM_FLINK_CLUSTER_ID="/pulsestream", PULSESTREAM_FLINK_JOB_ID=ORIGINAL_JOB)
     try:
         run(drill)
     except Exception:
-        drill.compose("logs", "--tail", "60", *FLINK, "postgres", capture=False, check=False)
+        services = (*FLINK, "postgres", "localstack") if drill.s3 else (*FLINK, "postgres")
+        drill.compose("logs", "--tail", "60", *services, capture=False, check=False)
         raise
     finally:
         drill.compose("down", "--volumes", capture=False)

@@ -30,9 +30,9 @@ def event(service, minute, second, level="ERROR"):
 
 
 class RecoveryDrill(PipelineDrill):
-    def __init__(self, component):
+    def __init__(self, component, *, s3=False):
         # Trigger a checkpoint explicitly so the test controls what gets replayed.
-        super().__init__("recovery", TOPIC, GROUP, checkpoint_interval_ms=600000)
+        super().__init__("recovery", TOPIC, GROUP, checkpoint_interval_ms=600000, s3=s3)
         self.component = component
 
     def metric(self, expression):
@@ -121,16 +121,21 @@ class RecoveryDrill(PipelineDrill):
         completed = self.rest(checkpoints)["latest"]["completed"]
         if completed["id"] != checkpoint_id:
             raise RuntimeError("A newer checkpoint would prevent the committed incident from replaying")
+        self.verify_snapshot(completed["external_path"], "checkpoints")
 
-        service = f"flink-{self.component.lower()}"
-        self.compose("stop", "--timeout", "0", service, capture=False)
+        full_restart = self.component == "Compose stack"
+        services = () if full_restart else (f"flink-{self.component.lower()}",)
+        original_container = self.compose("ps", "-q", *services).strip()
+        stop_options = () if full_restart else ("--timeout", "0")
+        self.compose("stop", *stop_options, *services, capture=False)
         if self.component == "TaskManager":
             wait_for("Flink to detect the stopped TaskManager",
                      lambda: self.rest("/taskmanagers")["taskmanagers"] == [])
         elif self.running_job() is not None:
             raise RuntimeError("Flink still reports a running job with the JobManager stopped")
-        print(f"{self.component} stopped after checkout committed. Publishing payments while it is down.", flush=True)
-        self.publish([payments[0], payments[4]])
+        print(f"{self.component} stopped after checkout committed.", flush=True)
+        if not full_restart:
+            self.publish([payments[0], payments[4]])
         if self.component == "JobManager":
             self.expect_metrics("Kafka lag to rise while the JobManager is down", {
                 'up{job="flink-jobmanager"}': 0,
@@ -139,7 +144,17 @@ class RecoveryDrill(PipelineDrill):
                 LAG: 4,
             })
             print("Prometheus during restart: JobManager down, Kafka lag 4.", flush=True)
-        self.compose("up", "-d", "--no-deps", "--no-recreate", "--no-build", service, capture=False)
+        restart_options = {
+            "JobManager": ("--no-deps", "--force-recreate"),
+            "TaskManager": ("--no-deps", "--no-recreate"),
+            "Compose stack": (),
+        }
+        self.compose("up", "-d", "--no-build", *restart_options[self.component], *services,
+                     capture=False, timeout=120)
+        if self.component == "JobManager":
+            replacement = self.compose("ps", "-q", *services).strip()
+            if not replacement or replacement == original_container:
+                raise RuntimeError("Expected a new JobManager container with its own filesystem")
 
         def recovered():
             current_job = self.running_job()
@@ -158,6 +173,8 @@ class RecoveryDrill(PipelineDrill):
                 raise RuntimeError("Expected Flink to retain externalized checkpoints")
         # A surviving TaskManager can process records briefly while the JobManager is down.
         # Close the payments window only after restore so the insert has one expected attempt.
+        if full_restart:
+            self.publish([payments[0], payments[4]])
         self.publish([event("clock", 2, 12, "INFO")])
         wait_for("both incident rows with their original counts",
                  lambda: self.incident_rows() == EXPECTED_ROWS)
@@ -169,6 +186,7 @@ class RecoveryDrill(PipelineDrill):
         if self.component == "JobManager":
             caught_up = wait_for("a checkpoint covering all thirteen Kafka records",
                                  lambda: self.checkpoint_prefix(checkpoints, 13))
+            self.verify_snapshot(self.rest(checkpoints)["latest"]["completed"]["external_path"], "checkpoints")
             restore_timestamp = self.rest(checkpoints)["latest"]["restored"]["restore_timestamp"]
             self.expect_metrics("the restored checkpoint, caught-up offsets, and PostgreSQL metrics", {
                 'up{job="flink-jobmanager"}': 1,
@@ -190,15 +208,20 @@ class RecoveryDrill(PipelineDrill):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--component", choices=["taskmanager", "jobmanager"], default="taskmanager")
+    parser.add_argument("--component", choices=["taskmanager", "jobmanager", "stack"], default="taskmanager")
+    parser.add_argument("--s3", action="store_true", help="Opt in to the LocalStack S3 Compose override")
     args = parser.parse_args()
-    component = {"taskmanager": "TaskManager", "jobmanager": "JobManager"}[args.component]
-    drill = RecoveryDrill(component)
+    if args.s3 and args.component == "stack":
+        parser.error("LocalStack Community clears its objects when the entire stack stops")
+    component = {"taskmanager": "TaskManager", "jobmanager": "JobManager", "stack": "Compose stack"}[args.component]
+    drill = RecoveryDrill(component, s3=args.s3)
     try:
         drill.run()
     except Exception:
-        drill.compose("logs", "--tail", "60", "flink-jobmanager", "flink-taskmanager", "prometheus",
-                      "kafka-lag-exporter", capture=False, check=False)
+        services = ["flink-jobmanager", "flink-taskmanager", "prometheus", "kafka-lag-exporter"]
+        if drill.s3:
+            services.append("localstack")
+        drill.compose("logs", "--tail", "60", *services, capture=False, check=False)
         raise
     finally:
         drill.compose("down", "--volumes", capture=False)

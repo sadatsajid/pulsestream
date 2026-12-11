@@ -14,6 +14,7 @@ x-flink-settings: &flink-settings
       parallelism.default: ${PULSESTREAM_PIPELINE_PARALLELISM:-2}
       execution.checkpointing.storage: filesystem
       execution.checkpointing.dir: file:///opt/flink/checkpoints
+      execution.checkpointing.savepoint-dir: file:///opt/flink/checkpoints/savepoints
       execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
       high-availability.type: zookeeper
       high-availability.cluster-id: ${PULSESTREAM_FLINK_CLUSTER_ID:-/pulsestream}

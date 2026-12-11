@@ -9,11 +9,13 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
 KAFKA = "kafka:29092"
+STATE_BUCKET = "pulsestream-flink-state"
 CONNECTION_ERRORS = (URLError, ConnectionError, TimeoutError)
 
 
@@ -38,9 +40,10 @@ def get_json(url, payload=None):
 
 
 class PipelineDrill:
-    def __init__(self, name, topic, group, checkpoint_interval_ms, parallelism=1):
+    def __init__(self, name, topic, group, checkpoint_interval_ms, parallelism=1, *, s3=False):
         self.project = f"pulsestream-{name}-{uuid.uuid4().hex[:8]}"
         self.topic = topic
+        self.s3 = s3
         self.env = {
             **os.environ,
             "PULSESTREAM_KAFKA_TOPIC": topic,
@@ -62,6 +65,8 @@ class PipelineDrill:
             "docker", "compose", "--project-name", self.project, "--profile", "flink",
             "--file", str(ROOT / "compose.yaml"),
         ]
+        if s3:
+            self.command.extend(["--file", str(ROOT / "compose.s3.yaml")])
 
     def compose(self, *args, stdin=None, capture=True, check=True, timeout=60):
         return subprocess.run(
@@ -95,6 +100,23 @@ class PipelineDrill:
             'PGTZ=UTC psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -XAt -v ON_ERROR_STOP=1',
             stdin=statement,
         ).splitlines()
+
+    def verify_snapshot(self, directory, prefix):
+        location = urlsplit(directory or "")
+        if not self.s3:
+            if location.scheme != "file" or not location.path.startswith("/opt/flink/checkpoints/"):
+                raise RuntimeError(f"Expected Flink state on the checkpoint volume, got {directory!r}")
+            return
+
+        key = location.path.strip("/")
+        if location.scheme != "s3" or location.netloc != STATE_BUCKET or not key.startswith(f"{prefix}/"):
+            raise RuntimeError(f"Expected Flink state under s3://{STATE_BUCKET}/{prefix}, got {directory!r}")
+        size = self.compose(
+            "exec", "-T", "localstack", "awslocal", "s3api", "head-object",
+            "--bucket", STATE_BUCKET, "--key", f"{key}/_metadata", "--query", "ContentLength", "--output", "text",
+        )
+        if int(size) <= 0:
+            raise RuntimeError(f"Empty Flink snapshot metadata in {directory}")
 
     def publish(self, records, *, key_by_service=False):
         payloads = [json.dumps(record) for record in records]
