@@ -40,9 +40,10 @@ def get_json(url, payload=None):
 
 
 class PipelineDrill:
-    def __init__(self, name, topic, group, checkpoint_interval_ms, parallelism=1):
+    def __init__(self, name, topic, group, checkpoint_interval_ms, parallelism=1, *, s3=False):
         self.project = f"pulsestream-{name}-{uuid.uuid4().hex[:8]}"
         self.topic = topic
+        self.s3 = s3
         self.env = {
             **os.environ,
             "PULSESTREAM_KAFKA_TOPIC": topic,
@@ -64,6 +65,8 @@ class PipelineDrill:
             "docker", "compose", "--project-name", self.project, "--profile", "flink",
             "--file", str(ROOT / "compose.yaml"),
         ]
+        if s3:
+            self.command.extend(["--file", str(ROOT / "compose.s3.yaml")])
 
     def compose(self, *args, stdin=None, capture=True, check=True, timeout=60):
         return subprocess.run(
@@ -98,8 +101,13 @@ class PipelineDrill:
             stdin=statement,
         ).splitlines()
 
-    def verify_snapshot_in_s3(self, directory, prefix):
+    def verify_snapshot(self, directory, prefix):
         location = urlsplit(directory or "")
+        if not self.s3:
+            if location.scheme != "file" or not location.path.startswith("/opt/flink/checkpoints/"):
+                raise RuntimeError(f"Expected Flink state on the checkpoint volume, got {directory!r}")
+            return
+
         key = location.path.strip("/")
         if location.scheme != "s3" or location.netloc != STATE_BUCKET or not key.startswith(f"{prefix}/"):
             raise RuntimeError(f"Expected Flink state under s3://{STATE_BUCKET}/{prefix}, got {directory!r}")

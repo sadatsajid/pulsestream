@@ -213,22 +213,13 @@ The drill waits for a completed checkpoint, fails the writer after its first com
 
 ## Run Flink continuously in Docker Compose
 
-If the running job still uses a checkpoint volume, [move its savepoint to S3](#move-a-file-savepoint-to-s3) before recreating the Flink containers.
-
 ```sh
 docker compose --profile flink up -d --build
 ```
 
 Open the [local Flink dashboard](http://localhost:8081) and look for `Detect PulseStream incidents continuously`. The JobManager starts the job automatically and the TaskManager runs it. The Kafka topic setup creates `pulsestream.events.v1` with `LogAppendTime` if it is missing. Flink reads from the earliest available offset on a fresh job, then continues to consume new records. Spring Boot still publishes through `localhost:9092`.
 
-Both Flink containers use the Hadoop S3 filesystem plugin to access the LocalStack bucket `pulsestream-flink-state`. Flink stores checkpoints under `checkpoints/`, savepoints under `savepoints/`, and HA files under `ha/`. The JobManager waits for the bucket before starting. The running JobManager can recover a failed TaskManager from the latest completed checkpoint. Continuous windows close when later valid event timestamps advance the watermark, so a quiet stream can leave a window open. [Flink S3 filesystem](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/filesystems/s3/)
-
-Keep LocalStack running when restarting or replacing Flink. The pinned LocalStack Community image loses bucket contents when its process restarts. Inspect the objects from within the Compose project.
-
-```sh
-docker compose --profile flink exec -T localstack awslocal s3 ls \
-  s3://pulsestream-flink-state/ --recursive
-```
+The default Compose project keeps Flink checkpoints, savepoints, and HA files on the named `flink-checkpoints` volume. The running JobManager can recover a failed TaskManager from the latest completed checkpoint. Continuous windows close when later valid event timestamps advance the watermark, so a quiet stream can leave a window open.
 
 Fresh Compose projects use two Kafka partitions, two TaskManager slots, and Flink parallelism two. The Spring producer keys records by service. The watermark waits for the slower active reader, and Flink marks a reader idle after 15 seconds without valid events. Set `PULSESTREAM_PIPELINE_PARALLELISM=1` when creating a fresh project for the single-partition baseline. Existing Kafka topics keep their partition count, and Flink restores the submitted execution plan from its HA state. Use the [savepoint cutover](#rescale-an-existing-deployment-with-a-savepoint) to change both in an existing project.
 
@@ -242,7 +233,7 @@ The drill starts a separate Compose project and checkpoints eight events with bo
 
 ## Recover after a JobManager restart
 
-The Compose profile uses a fixed Flink job ID. ZooKeeper keeps the recovery references while LocalStack holds the HA files and retained checkpoints. After a JobManager restart, Flink recovers the job from the latest completed S3 checkpoint. Keep the ZooKeeper volume and the running LocalStack service. The deployment runs one JobManager, so processing can pause while the new process takes over. [Flink ZooKeeper recovery](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/ha/zookeeper_ha/)
+The Compose profile uses a fixed Flink job ID. ZooKeeper keeps the recovery references while the shared checkpoint volume holds the HA files and retained checkpoints. After a JobManager restart or a full Compose stop/start, Flink recovers from the latest completed checkpoint. Keep both volumes across restarts. The deployment runs one JobManager, so processing can pause while the new process takes over. [Flink ZooKeeper recovery](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/ha/zookeeper_ha/)
 
 Restart the JobManager in the running stack:
 
@@ -256,9 +247,29 @@ To verify recovery and the PostgreSQL rows in an isolated stack, run:
 
 ```sh
 python3 scripts/check-taskmanager-recovery.py --component jobmanager
+python3 scripts/check-taskmanager-recovery.py --component stack
 ```
 
-The drill stops the JobManager after the checkout incident commits, publishes payment events while the JobManager is down, and starts a replacement container. It verifies the checkpoint metadata in LocalStack, checks that Flink restores the same checkpoint, and confirms that PostgreSQL holds exactly two incident rows with five distinct errors each. The retried checkout insert hits the existing incident key once.
+Both drills stop after the checkout incident commits and verify restoration from the same checkpoint. The full-stack drill stops and starts all containers while preserving their volumes. PostgreSQL must hold exactly two incident rows with five distinct errors each. The retried checkout insert hits the existing incident key once.
+
+## Run Flink with LocalStack S3
+
+Add `compose.s3.yaml` to opt in. For a new exercise, use a separate Compose project with free host ports. For an existing file-backed project, [move a savepoint into S3](#move-a-file-savepoint-to-s3) before switching the running job.
+
+```sh
+docker compose -p pulsestream-s3 --profile flink -f compose.yaml -f compose.s3.yaml up -d --build
+```
+
+The override enables Flink's Hadoop S3 plugin and waits for LocalStack to create `pulsestream-flink-state`. Flink writes to the `checkpoints/`, `savepoints/`, and `ha/` prefixes. Keep LocalStack running during Flink recovery. The pinned Community emulator clears its bucket contents when it restarts. [Flink S3 filesystem](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/filesystems/s3/)
+
+```sh
+docker compose -p pulsestream-s3 --profile flink -f compose.yaml -f compose.s3.yaml \
+  exec -T localstack awslocal s3 ls s3://pulsestream-flink-state/ --recursive
+python3 scripts/check-taskmanager-recovery.py --component jobmanager --s3
+python3 scripts/check-savepoint-rescale.py --s3
+```
+
+The S3 drills verify the stored snapshot metadata and check PostgreSQL after JobManager replacement or savepoint restore. Use the same S3 override when recreating Flink in the S3 project.
 
 ## Rescale an existing deployment with a savepoint
 
@@ -278,7 +289,7 @@ docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh \
   --bootstrap-server kafka:29092 --describe --group "${group:?Missing running group}"
 ```
 
-With lag at zero, stop the Flink job and capture its savepoint. Leave out `--drain` so open event-time windows and deduplication state carry over. Flink writes the savepoint to the configured S3 location and prints its URI. [Flink stop with savepoint](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/cli/#stopping-a-job-gracefully-creating-a-final-savepoint)
+With lag at zero, stop the Flink job and capture its savepoint. Leave out `--drain` so open event-time windows and deduplication state carry over. Flink writes the savepoint to the configured location and prints its URI. [Flink stop with savepoint](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/cli/#stopping-a-job-gracefully-creating-a-final-savepoint)
 
 ```sh
 docker compose --profile flink exec -T flink-taskmanager /opt/flink/bin/flink stop \
@@ -286,7 +297,7 @@ docker compose --profile flink exec -T flink-taskmanager /opt/flink/bin/flink st
   --type canonical "$old_job"
 ```
 
-After Flink reports the completed savepoint path, stop both Flink containers and expand the existing topic. The Kafka CLI accepts a regular expression here, so `\Q` and `\E` make the topic name literal. Keep Kafka, PostgreSQL, ZooKeeper, and LocalStack running. If a previous attempt already expanded the topic to two partitions, continue with the restore.
+After Flink reports the completed savepoint path, stop both Flink containers and expand the existing topic. The Kafka CLI accepts a regular expression here, so `\Q` and `\E` make the topic name literal. Keep the rest of the project running. If a previous attempt already expanded the topic to two partitions, continue with the restore.
 
 ```sh
 docker compose --profile flink stop flink-jobmanager flink-taskmanager
@@ -302,12 +313,12 @@ export PULSESTREAM_KAFKA_GROUP_ID="${group:?Missing running group}"
 export PULSESTREAM_PIPELINE_PARALLELISM=2
 export PULSESTREAM_FLINK_CLUSTER_ID=/pulsestream-rescaled
 export PULSESTREAM_FLINK_JOB_ID=00000000000000000000000000000002
-export PULSESTREAM_FLINK_SAVEPOINT='s3://pulsestream-flink-state/savepoints/savepoint-...'
+export PULSESTREAM_FLINK_SAVEPOINT='file:/opt/flink/checkpoints/savepoints/savepoint-...'
 docker compose --profile flink -f compose.yaml -f compose.savepoint.yaml \
   up -d --no-deps --no-build flink-jobmanager flink-taskmanager
 ```
 
-Check that Flink shows the new job ID, parallelism two, and the restored savepoint. Wait for a new checkpoint, then recreate the JobManager without the restore override. This validates that normal restarts use the new deployment's HA state. Keep the captured Kafka settings and the new parallelism, namespace, and job ID in the deployment's environment for future runs.
+Check that Flink shows the new job ID, parallelism two, and the restored savepoint. Wait for a new checkpoint, then recreate the JobManager without the restore override. This validates that normal restarts use the new deployment's HA state. Keep the captured Kafka settings and the new parallelism, namespace, and job ID in the deployment's environment for future runs. For an S3 project, include `-f compose.s3.yaml` after `-f compose.yaml` and use the printed S3 savepoint URI.
 
 ```sh
 docker compose --profile flink up -d --no-deps --no-build flink-jobmanager
@@ -325,7 +336,7 @@ The drill checkpoints one committed incident and two open windows, expands the t
 
 ## Move a file savepoint to S3
 
-For a file-backed deployment from Step 24, use its current Compose configuration to capture `old_job`, `topic`, and `group` as in the [rescale cutover](#rescale-an-existing-deployment-with-a-savepoint). Pause producers, wait for Kafka lag to reach zero, and take a canonical savepoint in the mounted checkpoint volume.
+For a file-backed deployment, use its current Compose configuration to capture `old_job`, `topic`, and `group` as in the [rescale cutover](#rescale-an-existing-deployment-with-a-savepoint). Pause producers, wait for Kafka lag to reach zero, and take a canonical savepoint in the mounted checkpoint volume.
 
 ```sh
 docker compose --profile flink exec -T flink-taskmanager /opt/flink/bin/flink stop \
@@ -334,17 +345,18 @@ docker compose --profile flink exec -T flink-taskmanager /opt/flink/bin/flink st
 docker compose --profile flink stop flink-jobmanager flink-taskmanager
 ```
 
-Record the printed URI. Use the updated Compose configuration with the same project, Kafka topic, consumer group, and PostgreSQL database. Start LocalStack and copy the whole savepoint directory from the stopped TaskManager into S3.
+Record the printed URI. Add the S3 override using the same project, Kafka topic, consumer group, and PostgreSQL database. Start LocalStack and copy the whole savepoint directory from the stopped TaskManager into S3.
 
 ```sh
 file_savepoint='file:/opt/flink/checkpoints/migration/savepoint-...'
 archive="$(mktemp -d)"
 docker compose --profile flink cp "flink-taskmanager:${file_savepoint#file:}/." "$archive/"
-docker compose --profile flink up -d --wait localstack
-staging="$(docker compose --profile flink exec -T localstack mktemp -d)"
-docker compose --profile flink cp "$archive/." "localstack:$staging"
+docker compose --profile flink -f compose.yaml -f compose.s3.yaml up -d --wait localstack
+staging="$(docker compose --profile flink -f compose.yaml -f compose.s3.yaml exec -T localstack mktemp -d)"
+docker compose --profile flink -f compose.yaml -f compose.s3.yaml cp "$archive/." "localstack:$staging"
 export PULSESTREAM_FLINK_SAVEPOINT="s3://pulsestream-flink-state/savepoints/imported/$(basename "$file_savepoint")"
-docker compose --profile flink exec -T localstack awslocal s3 cp --recursive "$staging/" "$PULSESTREAM_FLINK_SAVEPOINT/"
+docker compose --profile flink -f compose.yaml -f compose.s3.yaml \
+  exec -T localstack awslocal s3 cp --recursive "$staging/" "$PULSESTREAM_FLINK_SAVEPOINT/"
 ```
 
 Keep the original volume and archive until recovery is verified. Keep the previous `PULSESTREAM_PIPELINE_PARALLELISM` setting and Kafka partition count for this storage-only cutover. Use an unused HA namespace and job ID, and rebuild the image to include the S3 plugin.
@@ -354,11 +366,11 @@ export PULSESTREAM_KAFKA_TOPIC="${topic:?Missing running topic}"
 export PULSESTREAM_KAFKA_GROUP_ID="${group:?Missing running group}"
 export PULSESTREAM_FLINK_CLUSTER_ID=/pulsestream-s3
 export PULSESTREAM_FLINK_JOB_ID=00000000000000000000000000000003
-docker compose --profile flink -f compose.yaml -f compose.savepoint.yaml \
+docker compose --profile flink -f compose.yaml -f compose.s3.yaml -f compose.savepoint.yaml \
   up -d --no-deps --build flink-jobmanager flink-taskmanager
 ```
 
-After the new job completes an S3 checkpoint, start the JobManager without the override and verify checkpoint recovery before resuming producers. Keep the chosen namespace and job ID in the deployment's environment. [Relocating Flink savepoints](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/savepoints/#can-i-move-the-savepoint-files-on-stable-storage)
+After the new job completes an S3 checkpoint, recreate the JobManager with the S3 override alone and verify checkpoint recovery before resuming producers. Keep the chosen namespace and job ID in the deployment's environment. [Relocating Flink savepoints](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/savepoints/#can-i-move-the-savepoint-files-on-stable-storage)
 
 ## Monitor the pipeline
 
