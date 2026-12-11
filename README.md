@@ -54,7 +54,7 @@ docker compose up -d kafka
 topic=pulsestream.events.v1
 docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh \
   --bootstrap-server localhost:9092 --create --if-not-exists \
-  --topic "$topic" --partitions 1 --replication-factor 1 \
+  --topic "$topic" --partitions "${PULSESTREAM_PIPELINE_PARALLELISM:-2}" --replication-factor 1 \
   --config message.timestamp.type=LogAppendTime
 ```
 
@@ -68,28 +68,48 @@ docker compose exec -T kafka /opt/kafka/bin/kafka-configs.sh \
   --alter --add-config message.timestamp.type=LogAppendTime
 ```
 
-Kafka stamps new records with broker append time. Existing records keep their original timestamp type. Flink rejects legacy `CreateTime` records, so publish a new event and use its offset to try the updated pipeline.
+Kafka stamps new records with broker append time. Existing records keep their original timestamp type. Flink rejects legacy `CreateTime` records, so use a newly published event to try the updated pipeline.
 
-Capture the next offset before you send a record. Use the service name as the Kafka key so that events from the same service can be routed to the same partition when we add partitions and keep their count fixed.
+Publish a new event with a unique ID. The service name is the Kafka key, so events from the same service are routed to the same partition as long as the partition count stays fixed.
 
 ```sh
-next_offset="$(docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh \
-  --bootstrap-server localhost:9092 --topic "$topic" --time latest | cut -d: -f3)"
-
-event='{"eventId":"7acb8eaa-8649-4c8f-a0d7-6ac526320f95","service":"payments-api","occurredAt":"2026-01-01T12:00:15Z","level":"ERROR"}'
+event_id="$(docker compose exec -T kafka cat /proc/sys/kernel/random/uuid)"
+event="$(printf '{"eventId":"%s","service":"payments-api","occurredAt":"2026-01-01T12:00:15Z","level":"ERROR"}' "$event_id")"
 printf '%s|%s\n' 'payments-api' "$event" |
   docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
     --bootstrap-server localhost:9092 --topic "$topic" \
     --reader-property 'parse.key=true' --reader-property 'key.separator=|' \
     --command-property 'acks=all'
+```
+
+### Find and read the record
+
+Run this in the same shell that published the event. The lookup scans the local topic for its event ID and uses Kafka's reported partition and offset to read that exact record.
+
+```sh
+position="$(docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server localhost:9092 --topic "$topic" --from-beginning --timeout-ms 5000 \
+  --formatter-property 'print.partition=true' --formatter-property 'print.offset=true' |
+  awk -F '\t' -v id="$event_id" '
+    !found && $3 ~ ("\"eventId\"[[:space:]]*:[[:space:]]*\"" id "\"") {
+      sub(/^Partition:/, "", $1)
+      sub(/^Offset:/, "", $2)
+      print $1, $2
+      found = 1
+    }')"
+read -r partition offset <<EOF
+$position
+EOF
 
 docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
   --bootstrap-server localhost:9092 --topic "$topic" \
-  --partition 0 --offset "$next_offset" --max-messages 1 --timeout-ms 10000 \
+  --partition "${partition:?Event not found in Kafka}" --offset "$offset" \
+  --max-messages 1 --timeout-ms 10000 \
+  --formatter-property 'print.partition=true' --formatter-property 'print.offset=true' \
   --formatter-property 'print.key=true'
 ```
 
-Expect one line with the `payments-api` key followed by the JSON payload. Kafka assigns the offset as the record's position within partition 0. Reading by offset lets you find the same record again.
+The scan ends after five seconds without another record and Kafka may print a timeout. The direct read prints the partition, offset, `payments-api` key, and JSON with your event ID. Keep `topic`, `partition`, and `offset` for the Flink replay.
 
 Use `docker compose stop kafka` to stop the broker and retain its data.
 
@@ -98,14 +118,18 @@ Use `docker compose stop kafka` to stop the broker and retain its data.
 Start Kafka and create the topic as shown above, then start the Spring Boot service. Submit an event to its publishing endpoint:
 
 ```sh
+topic=pulsestream.events.v1
+event_id="$(docker compose exec -T kafka cat /proc/sys/kernel/random/uuid)"
 curl -i http://127.0.0.1:8080/events \
   -H 'Content-Type: application/json' \
-  --data '{
-    "eventId": "ccc62d95-c410-4b04-8fe1-3b80976fb647",
+  --data @- <<JSON
+  {
+    "eventId": "$event_id",
     "service": "payments-api",
     "occurredAt": "2026-01-01T12:00:16Z",
     "level": "ERROR"
-  }'
+  }
+JSON
 ```
 
 | Response | Meaning |
@@ -114,19 +138,21 @@ curl -i http://127.0.0.1:8080/events \
 | `400 Bad Request` | The payload failed parsing or validation before publishing. |
 | `503 Service Unavailable` | The service could not confirm Kafka delivery. If you retry, reuse the original `eventId`. |
 
-The producer uses the `service` field as the Kafka key and sends the validated event as JSON. With `acks=all`, Kafka waits for all in-sync replicas to acknowledge the record. The local topic has one replica.
+The producer uses the `service` field as the Kafka key and sends the validated event as JSON. With `acks=all`, Kafka waits for all in-sync replicas to acknowledge the record. The local topic has one replica. After a `202`, run [Find and read the record](#find-and-read-the-record) in the same shell.
 
 With Docker running, `./mvnw verify` runs the Kafka integration test. It starts its own broker, checks the producer's `acks=all` setting, and reads back the key and JSON submitted through `POST /events`. Use `./mvnw test` for fast Spring tests without a broker.
 
 ## Decode Kafka events with Flink
 
-Start Kafka and write an event using either publishing exercise above. Start the incident database with `docker compose up -d --wait postgres`. From the repository root, run the Flink job with the offset to read. On a fresh topic, the first record has offset `0`:
+Publish an event using either exercise above and [find its partition and offset](#find-and-read-the-record). Keep those shell variables and run the bounded replay from the repository root.
 
 ```sh
-./mvnw -f streaming/pom.xml -Devent.offset=0 compile exec:exec
+docker compose up -d --wait postgres
+./mvnw -f streaming/pom.xml -Devent.topic="$topic" \
+  -Devent.partition="$partition" -Devent.offset="$offset" compile exec:exec
 ```
 
-The job starts an embedded Flink MiniCluster and defaults to partition `0` of `pulsestream.events.v1` on `localhost:9092`. By default, it reads from the requested offset through the next offset, exclusive. This lets you rerun the same read independently of the producer.
+The job starts an embedded Flink MiniCluster and reads that one record from Kafka on `localhost:9092`. The next offset is the exclusive end of the replay. Expect an `ACCEPTED` line with the same event ID.
 
 Flink converts valid records to `PulseStreamEvent` values with a `UUID` event ID, a service name, an `Instant` timestamp, and a level enum. Before assigning event time, it checks that `occurredAt` falls in UTC years 1970 through 9999 and is at most five seconds ahead of Kafka's broker append time. The same append time is available on replay, and older events are eligible for normal event-time processing.
 
@@ -194,6 +220,8 @@ docker compose --profile flink up -d --build
 Open the [local Flink dashboard](http://localhost:8081) and look for `Detect PulseStream incidents continuously`. The JobManager starts the job automatically and the TaskManager runs it. The Kafka topic setup creates `pulsestream.events.v1` with `LogAppendTime` if it is missing. Flink reads from the earliest available offset on a fresh job, then continues to consume new records. Spring Boot still publishes through `localhost:9092`.
 
 The two Flink containers share a named checkpoint volume. The running JobManager can recover a failed TaskManager from the latest completed checkpoint. The local deployment uses a single JobManager. Continuous windows close when later valid event timestamps advance the watermark, so a quiet stream can leave a window open.
+
+Fresh Compose projects use two Kafka partitions, two TaskManager slots, and Flink parallelism two. The Spring producer keys records by service. The watermark waits for the slower active reader, and Flink marks a reader idle after 15 seconds without valid events. Set `PULSESTREAM_PIPELINE_PARALLELISM=1` when creating a fresh project for the single-partition baseline. Existing Kafka topics keep their partition count, and Flink restores the submitted execution plan from its HA state. Rescale a retained deployment separately using a savepoint and a coordinated Kafka partition change.
 
 From the repository root, run the TaskManager recovery drill with Docker Compose and Python 3:
 
@@ -291,11 +319,12 @@ Run `python3 scripts/check-grafana-dashboard.py` to check provisioning and query
 ## Run the pipeline load drill
 
 ```sh
-python3 scripts/check-pipeline-load.py --keep-running
+python3 scripts/check-pipeline-load.py --parallelism 1 --keep-running
+python3 scripts/check-pipeline-load.py --parallelism 2 --keep-running
 ```
 
-The drill starts a separate Compose project and sends a 1,548-record burst directly to its Kafka test topic. That includes 258 retries. Two below-threshold windows have four distinct errors each and should produce no incident. A test-only PostgreSQL trigger adds 60 ms per insert to make the backlog visible while Flink runs.
+Each run creates a separate Compose project. It sends the same 1,550-record burst, keyed by service, directly to its Kafka test topic. That includes 258 retries and separate window-closing markers for both partition keys. Two below-threshold windows have four distinct errors each and should produce no incident. A test-only PostgreSQL trigger adds 60 ms per insert to make the backlog visible while Flink runs.
 
-The drill checks the dashboard’s actual queries for lag rising above zero, a new completed checkpoint, and lag returning to zero. It then compares all PostgreSQL rows with the expected 256 incidents, including each service, window, and distinct error count. Grafana must also show 256 inserts, zero conflicts, and zero write failures.
+The drill checks the actual Flink parallelism and verifies the committed offset of each Kafka partition. It queries Grafana for lag rising above zero, a new completed checkpoint, and lag returning to zero. Catch-up time runs from the first positive sample to the first zero sample after the backlog, at three-second resolution. It compares all PostgreSQL rows with the expected 256 incidents, including each service, window, and distinct error count. Grafana must also show 256 inserts, zero conflicts, and zero write failures.
 
-Use the printed dashboard link to inspect the exact time range. The drill also prints a cleanup command for its isolated project when you use `--keep-running`. Without that flag, it removes its own stack on exit. GitHub Actions runs the drill with automatic cleanup.
+Use the printed dashboard links to compare the same workload across the two runs. The drill also prints a cleanup command for its isolated project when you use `--keep-running`. Without that flag, it removes its own stack on exit. GitHub Actions runs the two-partition drill with automatic cleanup.
