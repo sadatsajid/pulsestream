@@ -221,7 +221,7 @@ Open the [local Flink dashboard](http://localhost:8081) and look for `Detect Pul
 
 The two Flink containers share a named checkpoint volume. The running JobManager can recover a failed TaskManager from the latest completed checkpoint. The local deployment uses a single JobManager. Continuous windows close when later valid event timestamps advance the watermark, so a quiet stream can leave a window open.
 
-Fresh Compose projects use two Kafka partitions, two TaskManager slots, and Flink parallelism two. The Spring producer keys records by service. The watermark waits for the slower active reader, and Flink marks a reader idle after 15 seconds without valid events. Set `PULSESTREAM_PIPELINE_PARALLELISM=1` when creating a fresh project for the single-partition baseline. Existing Kafka topics keep their partition count, and Flink restores the submitted execution plan from its HA state. Rescale a retained deployment separately using a savepoint and a coordinated Kafka partition change.
+Fresh Compose projects use two Kafka partitions, two TaskManager slots, and Flink parallelism two. The Spring producer keys records by service. The watermark waits for the slower active reader, and Flink marks a reader idle after 15 seconds without valid events. Set `PULSESTREAM_PIPELINE_PARALLELISM=1` when creating a fresh project for the single-partition baseline. Existing Kafka topics keep their partition count, and Flink restores the submitted execution plan from its HA state. Use the [savepoint cutover](#rescale-an-existing-deployment-with-a-savepoint) to change both in an existing project.
 
 From the repository root, run the TaskManager recovery drill with Docker Compose and Python 3:
 
@@ -252,6 +252,69 @@ python3 scripts/check-taskmanager-recovery.py --component jobmanager
 ```
 
 The drill stops the JobManager after the checkout incident commits, publishes payment events while the JobManager is down, and checks that Flink restores the same checkpoint ID and path. It then closes the payments window and checks for exactly two PostgreSQL rows with five distinct errors each.
+
+## Rescale an existing deployment with a savepoint
+
+Use the same Compose project, Kafka topic, consumer group, PostgreSQL database, and Flink image throughout this cutover. Copy the running job ID from the Flink dashboard. Read the topic and group from its running JobManager while it is still up, then keep using the same shell.
+
+```sh
+old_job='<running Flink job ID>'
+topic="$(docker compose --profile flink exec -T flink-jobmanager printenv PULSESTREAM_KAFKA_TOPIC)"
+group="$(docker compose --profile flink exec -T flink-jobmanager printenv PULSESTREAM_KAFKA_GROUP_ID)"
+printf 'Kafka topic: %s\nConsumer group: %s\n' "${topic:?Missing running topic}" "${group:?Missing running group}"
+```
+
+Pause producers and check that the captured topic appears in the group output with a single partition and its committed offset at the log end. Kafka can route a service to a different partition after expansion, so finish consuming the old backlog before publishing with the new mapping. [Kafka partition changes](https://kafka.apache.org/44/operations/basic-kafka-operations/)
+
+```sh
+docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh \
+  --bootstrap-server kafka:29092 --describe --group "${group:?Missing running group}"
+```
+
+With lag at zero, stop the Flink job and capture its savepoint. Leave out `--drain` so open event-time windows and deduplication state carry over. Keep the savepoint directory and its contents on the shared volume. [Flink stop with savepoint](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/cli/#stopping-a-job-gracefully-creating-a-final-savepoint)
+
+```sh
+docker compose --profile flink exec -T flink-taskmanager /opt/flink/bin/flink stop \
+  -Dhigh-availability.type=none -m flink-jobmanager:8081 \
+  --type canonical --savepointPath file:///opt/flink/checkpoints/rescale "$old_job"
+```
+
+After Flink reports the completed savepoint path, stop both Flink containers and expand the existing topic. The Kafka CLI accepts a regular expression here, so `\Q` and `\E` make the topic name literal. Leave Kafka, PostgreSQL, ZooKeeper, and the checkpoint volume in place. If a previous attempt already expanded the topic to two partitions, continue with the restore.
+
+```sh
+docker compose --profile flink stop flink-jobmanager flink-taskmanager
+docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server kafka:29092 --alter --topic "\Q${topic:?Missing running topic}\E" --partitions 2
+```
+
+Use an unused Flink HA namespace and job ID. The new identity lets Flink submit a job graph with two subtasks. The savepoint supplies the state from the old graph. Export the captured topic and group so the replacement job uses the same Kafka settings. Set `PULSESTREAM_FLINK_SAVEPOINT` to the exact URI printed by the stop command.
+
+```sh
+export PULSESTREAM_KAFKA_TOPIC="${topic:?Missing running topic}"
+export PULSESTREAM_KAFKA_GROUP_ID="${group:?Missing running group}"
+export PULSESTREAM_PIPELINE_PARALLELISM=2
+export PULSESTREAM_FLINK_CLUSTER_ID=/pulsestream-rescaled
+export PULSESTREAM_FLINK_JOB_ID=00000000000000000000000000000002
+export PULSESTREAM_FLINK_SAVEPOINT='file:/opt/flink/checkpoints/rescale/savepoint-...'
+docker compose --profile flink -f compose.yaml -f compose.savepoint.yaml \
+  up -d --no-deps --no-build flink-jobmanager flink-taskmanager
+```
+
+Check that Flink shows the new job ID, parallelism two, and the restored savepoint. Wait for a new checkpoint, then recreate the JobManager without the restore override. This validates that normal restarts use the new deployment's HA state. Keep the captured Kafka settings and the new parallelism, namespace, and job ID in the deployment's environment for future runs.
+
+```sh
+docker compose --profile flink up -d --no-deps --no-build flink-jobmanager
+```
+
+Once the job is running from the new checkpoint, restart producers so they pick up both partitions. Check that both partitions reach zero lag and compare PostgreSQL incident keys and counts across the cutover. If the restore fails before producers resume, keep them paused and retry from the retained savepoint. You can fall back to Flink parallelism one with a fresh HA namespace and job ID while partition 1 is empty. Kafka keeps the expanded partition count. [Flink savepoint restore](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/savepoints/)
+
+Run the same cutover in a disposable Compose project:
+
+```sh
+python3 scripts/check-savepoint-rescale.py
+```
+
+The drill checkpoints one committed incident and two open windows, expands the topic in place, and publishes a retry and a fifth distinct error for each open window while Flink is stopped. It checks both Kafka offsets, the savepoint path, and the exact three PostgreSQL rows with one insert attempt per incident. It also checks recovery from a new checkpoint after removing the savepoint override.
 
 ## Monitor the pipeline
 

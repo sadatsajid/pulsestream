@@ -47,3 +47,5 @@ jobs:
         run: python3 scripts/check-grafana-dashboard.py
       - name: Verify pipeline catch-up under load
         run: python3 scripts/check-pipeline-load.py
+      - name: Verify one-to-two rescale from a Flink savepoint
+        run: python3 scripts/check-savepoint-rescale.py
