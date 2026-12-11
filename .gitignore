@@ -1,5 +1,6 @@
 HELP.md
 target/
+scripts/__pycache__/
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
