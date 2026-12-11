@@ -13,21 +13,25 @@ x-flink-settings: &flink-settings
       taskmanager.numberOfTaskSlots: ${PULSESTREAM_PIPELINE_PARALLELISM:-2}
       parallelism.default: ${PULSESTREAM_PIPELINE_PARALLELISM:-2}
       execution.checkpointing.storage: filesystem
-      execution.checkpointing.dir: file:///opt/flink/checkpoints
+      execution.checkpointing.dir: s3://pulsestream-flink-state/checkpoints
+      execution.checkpointing.savepoint-dir: s3://pulsestream-flink-state/savepoints
       execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
       high-availability.type: zookeeper
       high-availability.cluster-id: ${PULSESTREAM_FLINK_CLUSTER_ID:-/pulsestream}
-      high-availability.storageDir: file:///opt/flink/checkpoints/ha
+      high-availability.storageDir: s3://pulsestream-flink-state/ha
       high-availability.zookeeper.quorum: zookeeper:2181
       high-availability.zookeeper.client.session-timeout: 10 s
+      s3.endpoint: http://localstack:4566
+      s3a.endpoint.region: us-east-1
+      s3.path-style-access: true
+      s3.access-key: test
+      s3.secret-key: test
       restart-strategy.type: fixed-delay
       restart-strategy.fixed-delay.attempts: 3
       restart-strategy.fixed-delay.delay: 2 s
       heartbeat.interval: 1 s
       heartbeat.timeout: 5 s
       metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
-  volumes:
-    - flink-checkpoints:/opt/flink/checkpoints
 
 services:
   kafka:
@@ -81,6 +85,19 @@ services:
       timeout: 3s
       retries: 15
 
+  localstack:
+    image: localstack/localstack:4.14.0
+    profiles: [flink]
+    environment:
+      SERVICES: s3
+    volumes:
+      - ./streaming/localstack/create-state-bucket.sh:/etc/localstack/init/ready.d/create-state-bucket.sh:ro
+    healthcheck:
+      test: ["CMD", "awslocal", "s3api", "head-bucket", "--bucket", "pulsestream-flink-state"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
   kafka-init:
     image: apache/kafka:4.4.0
     profiles: [flink]
@@ -121,6 +138,8 @@ services:
         condition: service_healthy
       zookeeper:
         condition: service_healthy
+      localstack:
+        condition: service_healthy
     environment:
       <<: *flink-environment
       PULSESTREAM_KAFKA_TOPIC: ${PULSESTREAM_KAFKA_TOPIC:-pulsestream.events.v1}
@@ -139,7 +158,6 @@ services:
       <<: *flink-environment
       PULSESTREAM_POSTGRES_FAILURE_METRICS_DIR: /opt/flink/postgres-write-metrics
     volumes:
-      - flink-checkpoints:/opt/flink/checkpoints
       - postgres-write-metrics:/opt/flink/postgres-write-metrics
 
   postgres-write-exporter:
@@ -230,7 +248,6 @@ services:
 volumes:
   kafka-data:
   postgres-data:
-  flink-checkpoints:
   zookeeper-data:
   prometheus-data:
   grafana-data:

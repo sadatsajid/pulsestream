@@ -9,11 +9,13 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
 KAFKA = "kafka:29092"
+STATE_BUCKET = "pulsestream-flink-state"
 CONNECTION_ERRORS = (URLError, ConnectionError, TimeoutError)
 
 
@@ -95,6 +97,18 @@ class PipelineDrill:
             'PGTZ=UTC psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -XAt -v ON_ERROR_STOP=1',
             stdin=statement,
         ).splitlines()
+
+    def verify_snapshot_in_s3(self, directory, prefix):
+        location = urlsplit(directory or "")
+        key = location.path.strip("/")
+        if location.scheme != "s3" or location.netloc != STATE_BUCKET or not key.startswith(f"{prefix}/"):
+            raise RuntimeError(f"Expected Flink state under s3://{STATE_BUCKET}/{prefix}, got {directory!r}")
+        size = self.compose(
+            "exec", "-T", "localstack", "awslocal", "s3api", "head-object",
+            "--bucket", STATE_BUCKET, "--key", f"{key}/_metadata", "--query", "ContentLength", "--output", "text",
+        )
+        if int(size) <= 0:
+            raise RuntimeError(f"Empty Flink snapshot metadata in {directory}")
 
     def publish(self, records, *, key_by_service=False):
         payloads = [json.dumps(record) for record in records]

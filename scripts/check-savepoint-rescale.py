@@ -3,7 +3,7 @@
 
 import uuid
 
-from pipeline_drill import KAFKA, PipelineDrill, wait_for
+from pipeline_drill import KAFKA, STATE_BUCKET, PipelineDrill, wait_for
 
 
 TOPIC = "pulsestream.rescale-test"
@@ -51,12 +51,13 @@ def stop_with_savepoint(drill, job):
     output = drill.compose(
         "exec", "-T", "flink-taskmanager", "/opt/flink/bin/flink", "stop",
         "-Dhigh-availability.type=none", "-m", "flink-jobmanager:8081",
-        "--type", "canonical", "--savepointPath", "file:///opt/flink/checkpoints/rescale", job,
+        "--type", "canonical", job,
     )
     completion = "Savepoint completed. Path: "
     paths = [line[len(completion):] for line in output.splitlines() if line.startswith(completion)]
     if len(paths) != 1 or not paths[0]:
         raise RuntimeError(f"Flink did not report a completed savepoint path: {output}")
+    drill.verify_snapshot_in_s3(paths[0], "savepoints")
     drill.compose("stop", *FLINK, capture=False)
     return paths[0]
 
@@ -141,8 +142,9 @@ def run(drill):
     wait_for("the rescaled job to restart normally", lambda: drill.running_job() == RESCALED_JOB)
     require_parallelism(drill, RESCALED_JOB, 2)
     recovered = drill.rest(checkpoints)["latest"]["restored"]
-    if not recovered or recovered["is_savepoint"] or recovered["id"] < before_restart:
-        raise RuntimeError(f"Expected recovery from a rescaled checkpoint, got {recovered}")
+    if (not recovered or recovered["is_savepoint"] or recovered["id"] < before_restart
+            or not (recovered["external_path"] or "").startswith(f"s3://{STATE_BUCKET}/checkpoints/{RESCALED_JOB}/")):
+        raise RuntimeError(f"Expected recovery from a rescaled checkpoint in S3, got {recovered}")
     verify_writes(drill)
     print(f"Normal restart restored rescaled checkpoint {recovered['id']}. Final PostgreSQL rows:", flush=True)
     print(*drill.incident_rows(), sep="\n")
@@ -154,7 +156,7 @@ def main():
     try:
         run(drill)
     except Exception:
-        drill.compose("logs", "--tail", "60", *FLINK, "postgres", capture=False, check=False)
+        drill.compose("logs", "--tail", "60", *FLINK, "localstack", "postgres", capture=False, check=False)
         raise
     finally:
         drill.compose("down", "--volumes", capture=False)

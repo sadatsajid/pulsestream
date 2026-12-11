@@ -47,5 +47,7 @@ jobs:
         run: python3 scripts/check-grafana-dashboard.py
       - name: Verify pipeline catch-up under load
         run: python3 scripts/check-pipeline-load.py
+      - name: Verify JobManager replacement from a checkpoint in S3
+        run: python3 scripts/check-taskmanager-recovery.py --component jobmanager
       - name: Verify one-to-two rescale from a Flink savepoint
         run: python3 scripts/check-savepoint-rescale.py

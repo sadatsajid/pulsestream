@@ -121,8 +121,10 @@ class RecoveryDrill(PipelineDrill):
         completed = self.rest(checkpoints)["latest"]["completed"]
         if completed["id"] != checkpoint_id:
             raise RuntimeError("A newer checkpoint would prevent the committed incident from replaying")
+        self.verify_snapshot_in_s3(completed["external_path"], "checkpoints")
 
         service = f"flink-{self.component.lower()}"
+        original_container = self.compose("ps", "-q", service).strip()
         self.compose("stop", "--timeout", "0", service, capture=False)
         if self.component == "TaskManager":
             wait_for("Flink to detect the stopped TaskManager",
@@ -139,7 +141,12 @@ class RecoveryDrill(PipelineDrill):
                 LAG: 4,
             })
             print("Prometheus during restart: JobManager down, Kafka lag 4.", flush=True)
-        self.compose("up", "-d", "--no-deps", "--no-recreate", "--no-build", service, capture=False)
+        recreate = "--force-recreate" if self.component == "JobManager" else "--no-recreate"
+        self.compose("up", "-d", "--no-deps", recreate, "--no-build", service, capture=False)
+        if self.component == "JobManager":
+            replacement = self.compose("ps", "-q", service).strip()
+            if not replacement or replacement == original_container:
+                raise RuntimeError("Expected a new JobManager container with its own filesystem")
 
         def recovered():
             current_job = self.running_job()
@@ -169,6 +176,7 @@ class RecoveryDrill(PipelineDrill):
         if self.component == "JobManager":
             caught_up = wait_for("a checkpoint covering all thirteen Kafka records",
                                  lambda: self.checkpoint_prefix(checkpoints, 13))
+            self.verify_snapshot_in_s3(self.rest(checkpoints)["latest"]["completed"]["external_path"], "checkpoints")
             restore_timestamp = self.rest(checkpoints)["latest"]["restored"]["restore_timestamp"]
             self.expect_metrics("the restored checkpoint, caught-up offsets, and PostgreSQL metrics", {
                 'up{job="flink-jobmanager"}': 1,
@@ -197,7 +205,7 @@ def main():
     try:
         drill.run()
     except Exception:
-        drill.compose("logs", "--tail", "60", "flink-jobmanager", "flink-taskmanager", "prometheus",
+        drill.compose("logs", "--tail", "60", "flink-jobmanager", "flink-taskmanager", "localstack", "prometheus",
                       "kafka-lag-exporter", capture=False, check=False)
         raise
     finally:
