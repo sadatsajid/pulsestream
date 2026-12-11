@@ -118,6 +118,7 @@ Use `docker compose stop kafka` to stop the broker and retain its data.
 Start Kafka and create the topic as shown above, then start the Spring Boot service. Submit an event to its publishing endpoint:
 
 ```sh
+topic=pulsestream.events.v1
 event_id="$(docker compose exec -T kafka cat /proc/sys/kernel/random/uuid)"
 curl -i http://127.0.0.1:8080/events \
   -H 'Content-Type: application/json' \
