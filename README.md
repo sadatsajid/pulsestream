@@ -54,7 +54,7 @@ docker compose up -d kafka
 topic=pulsestream.events.v1
 docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh \
   --bootstrap-server localhost:9092 --create --if-not-exists \
-  --topic "$topic" --partitions 1 --replication-factor 1 \
+  --topic "$topic" --partitions "${PULSESTREAM_PIPELINE_PARALLELISM:-2}" --replication-factor 1 \
   --config message.timestamp.type=LogAppendTime
 ```
 
@@ -195,6 +195,8 @@ Open the [local Flink dashboard](http://localhost:8081) and look for `Detect Pul
 
 The two Flink containers share a named checkpoint volume. The running JobManager can recover a failed TaskManager from the latest completed checkpoint. The local deployment uses a single JobManager. Continuous windows close when later valid event timestamps advance the watermark, so a quiet stream can leave a window open.
 
+Fresh Compose projects use two Kafka partitions, two TaskManager slots, and Flink parallelism two. The Spring producer keys records by service. The watermark waits for the slower active reader, and Flink marks a reader idle after 15 seconds without valid events. Set `PULSESTREAM_PIPELINE_PARALLELISM=1` when creating a fresh project for the single-partition baseline. Existing Kafka topics keep their partition count, and Flink restores the submitted execution plan from its HA state. Rescale a retained deployment separately using a savepoint and a coordinated Kafka partition change.
+
 From the repository root, run the TaskManager recovery drill with Docker Compose and Python 3:
 
 ```sh
@@ -291,11 +293,12 @@ Run `python3 scripts/check-grafana-dashboard.py` to check provisioning and query
 ## Run the pipeline load drill
 
 ```sh
-python3 scripts/check-pipeline-load.py --keep-running
+python3 scripts/check-pipeline-load.py --parallelism 1 --keep-running
+python3 scripts/check-pipeline-load.py --parallelism 2 --keep-running
 ```
 
-The drill starts a separate Compose project and sends a 1,548-record burst directly to its Kafka test topic. That includes 258 retries. Two below-threshold windows have four distinct errors each and should produce no incident. A test-only PostgreSQL trigger adds 60 ms per insert to make the backlog visible while Flink runs.
+Each run creates a separate Compose project. It sends the same 1,550-record burst, keyed by service, directly to its Kafka test topic. That includes 258 retries and separate window-closing markers for both partition keys. Two below-threshold windows have four distinct errors each and should produce no incident. A test-only PostgreSQL trigger adds 60 ms per insert to make the backlog visible while Flink runs.
 
-The drill checks the dashboard’s actual queries for lag rising above zero, a new completed checkpoint, and lag returning to zero. It then compares all PostgreSQL rows with the expected 256 incidents, including each service, window, and distinct error count. Grafana must also show 256 inserts, zero conflicts, and zero write failures.
+The drill checks the actual Flink parallelism and verifies the committed offset of each Kafka partition. It queries Grafana for lag rising above zero, a new completed checkpoint, and lag returning to zero. Catch-up time runs from the first positive sample to the first zero sample after the backlog, at three-second resolution. It compares all PostgreSQL rows with the expected 256 incidents, including each service, window, and distinct error count. Grafana must also show 256 inserts, zero conflicts, and zero write failures.
 
-Use the printed dashboard link to inspect the exact time range. The drill also prints a cleanup command for its isolated project when you use `--keep-running`. Without that flag, it removes its own stack on exit. GitHub Actions runs the drill with automatic cleanup.
+Use the printed dashboard links to compare the same workload across the two runs. The drill also prints a cleanup command for its isolated project when you use `--keep-running`. Without that flag, it removes its own stack on exit. GitHub Actions runs the two-partition drill with automatic cleanup.

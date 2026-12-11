@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 from uuid import NAMESPACE_DNS, uuid5
 
-from pipeline_drill import CONNECTION_ERRORS, PipelineDrill, get_json, wait_for
+from pipeline_drill import CONNECTION_ERRORS, KAFKA, PipelineDrill, get_json, wait_for
 
 
 FIRST_WINDOW = datetime(2001, 1, 1, 12, tzinfo=timezone.utc)
@@ -18,6 +18,8 @@ ERROR_THRESHOLD = 5
 TOPIC = "pulsestream.load-test"
 GROUP = "pulsestream-load-test"
 DASHBOARD = "/d/pulsestream-pipeline/pulsestream-pipeline"
+# These two Kafka keys hash to different partitions when the topic has two.
+CLOCK_KEYS = ("load-clock-0", "load-clock-1")
 
 
 def event(service, occurred_at, level):
@@ -46,8 +48,8 @@ def workload():
         control = [event("load-below-threshold", start + timedelta(seconds=second), "ERROR")
                    for second in range(1, ERROR_THRESHOLD)]
         records.extend([*control, control[0]])
-        # This advances the watermark past the end of the window.
-        records.append(event("load-clock", end + timedelta(seconds=12), "INFO"))
+        # Each partition can advance past the end of the window.
+        records.extend(event(key, end + timedelta(seconds=12), "INFO") for key in CLOCK_KEYS)
     return records, expected
 
 
@@ -104,9 +106,11 @@ class DashboardQueries:
     def drained_lag_history(self, start):
         end = time.time()
         history = self.query("Consumer lag", window=(start, end))
-        points = [int(value) for _, value in history["values"]] if history else []
-        if points and points[0] == 0 and points[-1] == 0 and max(points) > 0:
-            return end, max(points)
+        points = [(stamp, int(value)) for stamp, value in history["values"]] if history else []
+        positive = [(index, stamp, value) for index, (stamp, value) in enumerate(points) if value > 0]
+        if positive and points[0][1] == 0 and points[-1][1] == 0:
+            zero_after_load = points[positive[-1][0] + 1][0]
+            return end, max(value for _, _, value in positive), zero_after_load - positive[0][1]
         return None
 
 
@@ -124,13 +128,35 @@ def verify_incidents(drill, expected):
                            f"Missing examples: {missing[:3]}. Unexpected examples: {extra[:3]}.")
 
 
-def run_load(drill):
+def verify_partitions(drill, parallelism, published_records):
+    offsets = drill.compose(
+        "exec", "-T", "kafka", "/opt/kafka/bin/kafka-consumer-groups.sh",
+        "--bootstrap-server", KAFKA, "--describe", "--group", GROUP,
+    )
+    partitions = {}
+    for line in offsets.splitlines():
+        fields = line.split()
+        if fields[:2] == [GROUP, TOPIC]:
+            partition, committed, end, lag = map(int, fields[2:6])
+            if committed != end or lag != 0 or end == 0:
+                raise RuntimeError(f"Expected partition {partition} to be used and fully drained: {line}")
+            partitions[partition] = end
+    if set(partitions) != set(range(parallelism)) or sum(partitions.values()) != published_records:
+        raise RuntimeError(f"Expected {published_records} records across {parallelism} partitions, got {partitions}")
+    print(f"Verified committed Kafka offsets: {partitions}.", flush=True)
+
+
+def run_load(drill, parallelism):
     records, expected = workload()
     drill.compose("up", "-d", "--build", capture=False, timeout=360)
     base_url = "http://" + drill.compose("port", "grafana", "3000").strip()
     grafana = DashboardQueries(base_url, wait_for_dashboard(base_url))
     job = wait_for("a running Flink job", drill.running_job)
-    drill.publish([event("load-clock", FIRST_WINDOW - WINDOW, "INFO")])
+    vertices = drill.rest(f"/jobs/{job}")["vertices"]
+    if not vertices or any(vertex["parallelism"] != parallelism for vertex in vertices):
+        raise RuntimeError(f"Expected Flink parallelism {parallelism} for every vertex: {vertices}")
+    warmup = [event(key, FIRST_WINDOW - WINDOW, "INFO") for key in CLOCK_KEYS]
+    drill.publish(warmup, key_by_service=True)
     wait_for("zero committed lag before the burst", lambda: grafana.lag() == 0)
     checkpoint = wait_for("the baseline checkpoint", lambda: grafana.sample("Latest completed checkpoint"))
     if drill.incident_rows():
@@ -149,7 +175,7 @@ def run_load(drill):
     """)
     start = int(time.time()) - 9
     print(f"Publishing {len(records):,} records while Flink stays running. Dashboard: {base_url}{DASHBOARD}", flush=True)
-    drill.publish(records)
+    drill.publish(records, key_by_service=True)
     lag = wait_for("positive lag in Grafana", grafana.positive_lag)
     if drill.running_job() != job:
         raise RuntimeError("Expected the same running Flink job during the burst")
@@ -161,27 +187,31 @@ def run_load(drill):
     wait_for("Grafana to report all incident inserts",
              lambda: grafana.sample("Incident write outcomes", "Inserted") == len(expected))
     verify_incidents(drill, expected)
+    verify_partitions(drill, parallelism, len(warmup) + len(records))
     for outcome in ("Conflicts", "Write failures"):
         if grafana.sample("Incident write outcomes", outcome) != 0:
             raise RuntimeError(f"Expected zero PostgreSQL {outcome.lower()} during the load drill")
 
-    end, peak = wait_for("Grafana history to show zero lag, a backlog, and a return to zero",
-                         lambda: grafana.drained_lag_history(start))
+    end, peak, catchup = wait_for("Grafana history to show zero lag, a backlog, and a return to zero",
+                                  lambda: grafana.drained_lag_history(start))
     drill.sql("DROP TRIGGER load_test_slow_insert ON incidents; DROP FUNCTION load_test_slow_insert();")
     print(f"Grafana peak lag: {peak:,} records. Final lag: 0.", flush=True)
+    print(f"Grafana catch-up at Flink parallelism {parallelism}: {catchup:g} seconds.", flush=True)
     print(f"PostgreSQL matches all {len(expected)} expected incident rows. Zero conflicts or write failures.", flush=True)
     return f"{base_url}{DASHBOARD}?from={start * 1000}&to={int((end + 3) * 1000)}"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--parallelism", type=int, choices=(1, 2), default=2,
+                        help="Number of Kafka partitions and Flink subtasks (default: 2)")
     parser.add_argument("--keep-running", action="store_true",
                         help="Keep the successful isolated stack available for dashboard inspection")
     args = parser.parse_args()
-    drill = PipelineDrill("load", TOPIC, GROUP, checkpoint_interval_ms=1000)
+    drill = PipelineDrill("load", TOPIC, GROUP, checkpoint_interval_ms=1000, parallelism=args.parallelism)
     dashboard_url = None
     try:
-        dashboard_url = run_load(drill)
+        dashboard_url = run_load(drill, args.parallelism)
     except Exception:
         drill.compose("logs", "--tail", "35", "flink-jobmanager", "flink-taskmanager",
                       "postgres", "grafana", capture=False, check=False)

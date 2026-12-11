@@ -27,7 +27,8 @@ final class ServiceErrorWindows {
 
 	static WatermarkStrategy<PulseStreamEvent> eventTime() {
 		return WatermarkStrategy.<PulseStreamEvent>forBoundedOutOfOrderness(Duration.ofSeconds(10))
-			.withTimestampAssigner((event, previousTimestamp) -> event.occurredAt().toEpochMilli());
+			.withTimestampAssigner((event, previousTimestamp) -> event.occurredAt().toEpochMilli())
+			.withIdleness(Duration.ofSeconds(15));
 	}
 
 	static SingleOutputStreamOperator<ErrorWindowCount> count(DataStream<PulseStreamEvent> timedEvents) {

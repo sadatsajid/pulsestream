@@ -38,7 +38,7 @@ def get_json(url, payload=None):
 
 
 class PipelineDrill:
-    def __init__(self, name, topic, group, checkpoint_interval_ms):
+    def __init__(self, name, topic, group, checkpoint_interval_ms, parallelism=1):
         self.project = f"pulsestream-{name}-{uuid.uuid4().hex[:8]}"
         self.topic = topic
         self.env = {
@@ -46,6 +46,7 @@ class PipelineDrill:
             "PULSESTREAM_KAFKA_TOPIC": topic,
             "PULSESTREAM_KAFKA_GROUP_ID": group,
             "PULSESTREAM_CHECKPOINT_INTERVAL_MS": str(checkpoint_interval_ms),
+            "PULSESTREAM_PIPELINE_PARALLELISM": str(parallelism),
             "PULSESTREAM_ALERTMANAGER_PORT": "0",
             "PULSESTREAM_GRAFANA_PORT": "0",
         }
@@ -95,11 +96,16 @@ class PipelineDrill:
             stdin=statement,
         ).splitlines()
 
-    def publish(self, records):
+    def publish(self, records, *, key_by_service=False):
+        payloads = [json.dumps(record) for record in records]
+        options = []
+        if key_by_service:
+            options = ["--property", "parse.key=true"]
+            payloads = [f"{record['service']}\t{payload}" for record, payload in zip(records, payloads)]
         self.compose(
             "exec", "-T", "kafka", "/opt/kafka/bin/kafka-console-producer.sh",
             "--bootstrap-server", KAFKA, "--topic", self.topic, "--command-property", "acks=all",
-            stdin="".join(json.dumps(record) + "\n" for record in records),
+            *options, stdin="\n".join(payloads) + "\n",
         )
 
     def incident_rows(self):
