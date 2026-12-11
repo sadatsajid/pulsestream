@@ -68,28 +68,48 @@ docker compose exec -T kafka /opt/kafka/bin/kafka-configs.sh \
   --alter --add-config message.timestamp.type=LogAppendTime
 ```
 
-Kafka stamps new records with broker append time. Existing records keep their original timestamp type. Flink rejects legacy `CreateTime` records, so publish a new event and use its offset to try the updated pipeline.
+Kafka stamps new records with broker append time. Existing records keep their original timestamp type. Flink rejects legacy `CreateTime` records, so use a newly published event to try the updated pipeline.
 
-Capture the next offset before you send a record. Use the service name as the Kafka key so that events from the same service can be routed to the same partition when we add partitions and keep their count fixed.
+Publish a new event with a unique ID. The service name is the Kafka key, so events from the same service are routed to the same partition as long as the partition count stays fixed.
 
 ```sh
-next_offset="$(docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh \
-  --bootstrap-server localhost:9092 --topic "$topic" --time latest | cut -d: -f3)"
-
-event='{"eventId":"7acb8eaa-8649-4c8f-a0d7-6ac526320f95","service":"payments-api","occurredAt":"2026-01-01T12:00:15Z","level":"ERROR"}'
+event_id="$(docker compose exec -T kafka cat /proc/sys/kernel/random/uuid)"
+event="$(printf '{"eventId":"%s","service":"payments-api","occurredAt":"2026-01-01T12:00:15Z","level":"ERROR"}' "$event_id")"
 printf '%s|%s\n' 'payments-api' "$event" |
   docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
     --bootstrap-server localhost:9092 --topic "$topic" \
     --reader-property 'parse.key=true' --reader-property 'key.separator=|' \
     --command-property 'acks=all'
+```
+
+### Find and read the record
+
+Run this in the same shell that published the event. The lookup scans the local topic for its event ID and uses Kafka's reported partition and offset to read that exact record.
+
+```sh
+position="$(docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server localhost:9092 --topic "$topic" --from-beginning --timeout-ms 5000 \
+  --formatter-property 'print.partition=true' --formatter-property 'print.offset=true' |
+  awk -F '\t' -v id="$event_id" '
+    !found && $3 ~ ("\"eventId\"[[:space:]]*:[[:space:]]*\"" id "\"") {
+      sub(/^Partition:/, "", $1)
+      sub(/^Offset:/, "", $2)
+      print $1, $2
+      found = 1
+    }')"
+read -r partition offset <<EOF
+$position
+EOF
 
 docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
   --bootstrap-server localhost:9092 --topic "$topic" \
-  --partition 0 --offset "$next_offset" --max-messages 1 --timeout-ms 10000 \
+  --partition "${partition:?Event not found in Kafka}" --offset "$offset" \
+  --max-messages 1 --timeout-ms 10000 \
+  --formatter-property 'print.partition=true' --formatter-property 'print.offset=true' \
   --formatter-property 'print.key=true'
 ```
 
-Expect one line with the `payments-api` key followed by the JSON payload. Kafka assigns the offset as the record's position within partition 0. Reading by offset lets you find the same record again.
+The scan ends after five seconds without another record and Kafka may print a timeout. The direct read prints the partition, offset, `payments-api` key, and JSON with your event ID. Keep `topic`, `partition`, and `offset` for the Flink replay.
 
 Use `docker compose stop kafka` to stop the broker and retain its data.
 
@@ -98,14 +118,17 @@ Use `docker compose stop kafka` to stop the broker and retain its data.
 Start Kafka and create the topic as shown above, then start the Spring Boot service. Submit an event to its publishing endpoint:
 
 ```sh
+event_id="$(docker compose exec -T kafka cat /proc/sys/kernel/random/uuid)"
 curl -i http://127.0.0.1:8080/events \
   -H 'Content-Type: application/json' \
-  --data '{
-    "eventId": "ccc62d95-c410-4b04-8fe1-3b80976fb647",
+  --data @- <<JSON
+  {
+    "eventId": "$event_id",
     "service": "payments-api",
     "occurredAt": "2026-01-01T12:00:16Z",
     "level": "ERROR"
-  }'
+  }
+JSON
 ```
 
 | Response | Meaning |
@@ -114,19 +137,21 @@ curl -i http://127.0.0.1:8080/events \
 | `400 Bad Request` | The payload failed parsing or validation before publishing. |
 | `503 Service Unavailable` | The service could not confirm Kafka delivery. If you retry, reuse the original `eventId`. |
 
-The producer uses the `service` field as the Kafka key and sends the validated event as JSON. With `acks=all`, Kafka waits for all in-sync replicas to acknowledge the record. The local topic has one replica.
+The producer uses the `service` field as the Kafka key and sends the validated event as JSON. With `acks=all`, Kafka waits for all in-sync replicas to acknowledge the record. The local topic has one replica. After a `202`, run [Find and read the record](#find-and-read-the-record) in the same shell.
 
 With Docker running, `./mvnw verify` runs the Kafka integration test. It starts its own broker, checks the producer's `acks=all` setting, and reads back the key and JSON submitted through `POST /events`. Use `./mvnw test` for fast Spring tests without a broker.
 
 ## Decode Kafka events with Flink
 
-Start Kafka and write an event using either publishing exercise above. Start the incident database with `docker compose up -d --wait postgres`. From the repository root, run the Flink job with the offset to read. On a fresh topic, the first record has offset `0`:
+Publish an event using either exercise above and [find its partition and offset](#find-and-read-the-record). Keep those shell variables and run the bounded replay from the repository root.
 
 ```sh
-./mvnw -f streaming/pom.xml -Devent.offset=0 compile exec:exec
+docker compose up -d --wait postgres
+./mvnw -f streaming/pom.xml -Devent.topic="$topic" \
+  -Devent.partition="$partition" -Devent.offset="$offset" compile exec:exec
 ```
 
-The job starts an embedded Flink MiniCluster and defaults to partition `0` of `pulsestream.events.v1` on `localhost:9092`. By default, it reads from the requested offset through the next offset, exclusive. This lets you rerun the same read independently of the producer.
+The job starts an embedded Flink MiniCluster and reads that one record from Kafka on `localhost:9092`. The next offset is the exclusive end of the replay. Expect an `ACCEPTED` line with the same event ID.
 
 Flink converts valid records to `PulseStreamEvent` values with a `UUID` event ID, a service name, an `Instant` timestamp, and a level enum. Before assigning event time, it checks that `occurredAt` falls in UTC years 1970 through 9999 and is at most five seconds ahead of Kafka's broker append time. The same append time is available on replay, and older events are eligible for normal event-time processing.
 
