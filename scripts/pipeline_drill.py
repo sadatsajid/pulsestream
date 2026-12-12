@@ -40,10 +40,12 @@ def get_json(url, payload=None):
 
 
 class PipelineDrill:
-    def __init__(self, name, topic, group, checkpoint_interval_ms, parallelism=1, *, s3=False):
+    def __init__(self, name, topic, group, checkpoint_interval_ms, parallelism=1, *, s3=False,
+                 aws_state=None):
         self.project = f"pulsestream-{name}-{uuid.uuid4().hex[:8]}"
         self.topic = topic
         self.s3 = s3
+        self.aws_state = aws_state
         self.env = {
             **os.environ,
             "PULSESTREAM_KAFKA_TOPIC": topic,
@@ -67,6 +69,15 @@ class PipelineDrill:
         ]
         if s3:
             self.command.extend(["--file", str(ROOT / "compose.s3.yaml")])
+        if aws_state:
+            self.command.extend(["--file", str(ROOT / "compose.aws-state.yaml")])
+            self.env.update(
+                PULSESTREAM_AWS_STATE_BUCKET=aws_state.bucket,
+                PULSESTREAM_AWS_REGION=aws_state.region,
+                PULSESTREAM_AWS_CREDENTIALS_FILE=str(aws_state.credentials_file),
+                PULSESTREAM_FLINK_CLUSTER_ID=f"/{self.project}",
+                PULSESTREAM_FLINK_JOB_ID=uuid.uuid4().hex,
+            )
 
     def compose(self, *args, stdin=None, capture=True, check=True, timeout=60):
         return subprocess.run(
@@ -103,18 +114,23 @@ class PipelineDrill:
 
     def verify_snapshot(self, directory, prefix):
         location = urlsplit(directory or "")
-        if not self.s3:
+        if not (self.s3 or self.aws_state):
             if location.scheme != "file" or not location.path.startswith("/opt/flink/checkpoints/"):
                 raise RuntimeError(f"Expected Flink state on the checkpoint volume, got {directory!r}")
             return
 
         key = location.path.strip("/")
-        if location.scheme != "s3" or location.netloc != STATE_BUCKET or not key.startswith(f"{prefix}/"):
-            raise RuntimeError(f"Expected Flink state under s3://{STATE_BUCKET}/{prefix}, got {directory!r}")
-        size = self.compose(
-            "exec", "-T", "localstack", "awslocal", "s3api", "head-object",
-            "--bucket", STATE_BUCKET, "--key", f"{key}/_metadata", "--query", "ContentLength", "--output", "text",
-        )
+        bucket = self.aws_state.bucket if self.aws_state else STATE_BUCKET
+        if location.scheme != "s3" or location.netloc != bucket or not key.startswith(f"{prefix}/"):
+            raise RuntimeError(f"Expected Flink state under s3://{bucket}/{prefix}, got {directory!r}")
+        metadata = ("--key", f"{key}/_metadata", "--query", "ContentLength", "--output", "text")
+        if self.aws_state:
+            size = self.aws_state.s3("head-object", *metadata)
+        else:
+            size = self.compose(
+                "exec", "-T", "localstack", "awslocal", "s3api", "head-object",
+                "--bucket", bucket, *metadata,
+            )
         if int(size) <= 0:
             raise RuntimeError(f"Empty Flink snapshot metadata in {directory}")
 

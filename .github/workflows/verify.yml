@@ -34,6 +34,12 @@ jobs:
         run: |
           docker compose --profile flink config --quiet
           docker compose --profile flink -f compose.yaml -f compose.s3.yaml config --quiet
+      - name: Validate AWS state Compose configuration
+        env:
+          PULSESTREAM_AWS_STATE_BUCKET: pulsestream-ci-placeholder
+          PULSESTREAM_AWS_REGION: us-east-1
+          PULSESTREAM_AWS_CREDENTIALS_FILE: /dev/null
+        run: docker compose --profile flink -f compose.yaml -f compose.aws-state.yaml config --quiet
       - name: Validate Prometheus configuration
         run: docker compose --profile flink run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
       - name: Test Prometheus alert rules
