@@ -3,8 +3,12 @@
 
 import argparse
 import uuid
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
+from aws_state import AwsState, ROLE_ARN
 from pipeline_drill import KAFKA, PipelineDrill, get_json, wait_for
 
 
@@ -30,9 +34,10 @@ def event(service, minute, second, level="ERROR"):
 
 
 class RecoveryDrill(PipelineDrill):
-    def __init__(self, component, *, s3=False):
+    def __init__(self, component, *, s3=False, aws_state=None):
         # Trigger a checkpoint explicitly so the test controls what gets replayed.
-        super().__init__("recovery", TOPIC, GROUP, checkpoint_interval_ms=600000, s3=s3)
+        super().__init__("recovery", TOPIC, GROUP, checkpoint_interval_ms=600000, s3=s3,
+                         aws_state=aws_state)
         self.component = component
 
     def metric(self, expression):
@@ -206,15 +211,7 @@ class RecoveryDrill(PipelineDrill):
         print(*self.incident_rows(), sep="\n")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--component", choices=["taskmanager", "jobmanager", "stack"], default="taskmanager")
-    parser.add_argument("--s3", action="store_true", help="Opt in to the LocalStack S3 Compose override")
-    args = parser.parse_args()
-    if args.s3 and args.component == "stack":
-        parser.error("LocalStack Community clears its objects when the entire stack stops")
-    component = {"taskmanager": "TaskManager", "jobmanager": "JobManager", "stack": "Compose stack"}[args.component]
-    drill = RecoveryDrill(component, s3=args.s3)
+def run_and_clean_up(drill):
     try:
         drill.run()
     except Exception:
@@ -225,6 +222,33 @@ def main():
         raise
     finally:
         drill.compose("down", "--volumes", capture=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--component", choices=["taskmanager", "jobmanager", "stack"], default="taskmanager")
+    storage = parser.add_mutually_exclusive_group()
+    storage.add_argument("--s3", action="store_true", help="Opt in to the LocalStack S3 Compose override")
+    storage.add_argument("--aws-bucket", help="Use the Terraform-managed S3 bucket on AWS")
+    parser.add_argument("--aws-region", help="Region of the AWS state bucket")
+    parser.add_argument("--aws-role-arn", help="IAM workload role to assume for the AWS drill")
+    args = parser.parse_args()
+    if args.s3 and args.component == "stack":
+        parser.error("LocalStack Community clears its objects when the entire stack stops")
+    aws_options = (args.aws_bucket, args.aws_region, args.aws_role_arn)
+    if any(aws_options) and not all(aws_options):
+        parser.error("--aws-bucket, --aws-region and --aws-role-arn must be supplied together")
+    if args.aws_bucket and not ROLE_ARN.fullmatch(args.aws_role_arn):
+        parser.error("--aws-role-arn must be an IAM role ARN")
+
+    component = {"taskmanager": "TaskManager", "jobmanager": "JobManager", "stack": "Compose stack"}[args.component]
+    with ExitStack() as stack:
+        aws_state = None
+        if args.aws_bucket:
+            directory = stack.enter_context(TemporaryDirectory(prefix="pulsestream-aws-"))
+            aws_state = AwsState(args.aws_bucket, args.aws_region, args.aws_role_arn,
+                                 Path(directory).resolve() / "credentials")
+        run_and_clean_up(RecoveryDrill(component, s3=args.s3, aws_state=aws_state))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,31 @@
+x-flink-aws-state: &flink-aws-state
+  environment:
+    ENABLE_BUILT_IN_PLUGINS: flink-s3-fs-hadoop-2.3.1.jar
+    AWS_CREDENTIAL_PROFILES_FILE: /run/secrets/flink-aws-credentials
+    AWS_PROFILE: default
+    PULSESTREAM_AWS_STATE_BUCKET: ${PULSESTREAM_AWS_STATE_BUCKET:?Set the AWS state bucket}
+    PULSESTREAM_AWS_REGION: ${PULSESTREAM_AWS_REGION:?Set the AWS bucket Region}
+  secrets:
+    - flink-aws-credentials
+  entrypoint:
+    - /bin/sh
+    - -ec
+    - |
+      export FLINK_PROPERTIES="$$FLINK_PROPERTIES
+      execution.checkpointing.dir: s3://$$PULSESTREAM_AWS_STATE_BUCKET/checkpoints
+      execution.checkpointing.savepoint-dir: s3://$$PULSESTREAM_AWS_STATE_BUCKET/savepoints
+      high-availability.storageDir: s3://$$PULSESTREAM_AWS_STATE_BUCKET/ha
+      s3a.endpoint.region: $$PULSESTREAM_AWS_REGION
+      s3a.aws.credentials.provider: com.amazonaws.auth.profile.ProfileCredentialsProvider"
+      exec /docker-entrypoint.sh "$$@"
+    - --
+
+services:
+  flink-jobmanager:
+    <<: *flink-aws-state
+  flink-taskmanager:
+    <<: *flink-aws-state
+
+secrets:
+  flink-aws-credentials:
+    file: ${PULSESTREAM_AWS_CREDENTIALS_FILE:?Set the temporary workload role credentials file}

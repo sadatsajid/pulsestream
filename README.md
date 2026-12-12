@@ -304,6 +304,24 @@ terraform -chdir=infra/aws/flink-state validate
 terraform -chdir=infra/aws/flink-state test
 ```
 
+### Verify checkpoint recovery against AWS S3
+
+Use a dedicated sandbox bucket provisioned with the Terraform commands above. Set `flink_role_name` to an existing workload role in that account before applying. Sign in to an AWS CLI v2 profile whose identity can assume that role, and check the account with `aws sts get-caller-identity --profile <profile>` before provisioning.
+
+Run the JobManager replacement drill with the Region and workload role used for that bucket. The drill runs Flink, Kafka, and PostgreSQL in an isolated local Compose project and uses AWS S3 for Flink state.
+
+```sh
+AWS_PROFILE=pulsestream-sandbox python3 scripts/check-taskmanager-recovery.py \
+  --component jobmanager \
+  --aws-bucket "$(terraform -chdir=infra/aws/flink-state output -raw bucket_name)" \
+  --aws-region us-east-1 \
+  --aws-role-arn arn:aws:iam::123456789012:role/pulsestream-flink
+```
+
+The drill assumes the workload role and mounts its temporary credentials read-only in both Flink processes. It checks that checkpoint metadata exists in the target bucket before and after replacement. Success means the replacement restored the original checkpoint, PostgreSQL contains exactly the two expected incidents, and replay attempted the checkout insert twice while storing one row for it.
+
+Each run uses a fresh Flink job ID and HA cluster ID. The drill removes its local Compose project and the temporary credential file. The Terraform-managed bucket and retained state stay in AWS for inspection.
+
 ## Rescale an existing deployment with a savepoint
 
 Use the same Compose project, Kafka topic, consumer group, PostgreSQL database, and Flink image throughout this cutover. Copy the running job ID from the Flink dashboard. Read the topic and group from its running JobManager while it is still up, then keep using the same shell.
