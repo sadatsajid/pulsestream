@@ -271,6 +271,39 @@ python3 scripts/check-savepoint-rescale.py --s3
 
 The S3 drills verify the stored snapshot metadata and check PostgreSQL after JobManager replacement or savepoint restore. Use the same S3 override when recreating Flink in the S3 project.
 
+## Provision Flink state storage on AWS
+
+The Terraform root in `infra/aws/flink-state` creates a dedicated S3 bucket with public access blocked, S3-managed encryption, and a policy that denies insecure transport. It creates a managed IAM policy for Flink. Set `flink_role_name` to attach it to an existing workload role in the same account, or use the policy ARN output to manage the attachment separately.
+
+The workload policy grants bucket discovery and listing on this one bucket. S3 uses `s3:ListBucket` for its bucket existence check. Object reads, writes, cleanup, and multipart aborts are scoped to the `checkpoints/`, `savepoints/`, and `ha/` directories, including their directory keys. Use a dedicated role with these permissions for both the JobManager and TaskManagers. [AWS S3 API permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html)
+
+Set the target Region and a globally unique `bucket_name` in `infra/aws/flink-state/terraform.tfvars`. An example is shown below.
+
+```hcl
+aws_region      = "us-east-1"
+bucket_name     = "replace-with-your-unique-flink-state-bucket"
+flink_role_name = "existing-flink-workload-role"
+```
+
+Review the plan in the intended AWS account before applying it.
+
+```sh
+terraform -chdir=infra/aws/flink-state init
+terraform -chdir=infra/aws/flink-state plan -out=flink-state.tfplan
+terraform -chdir=infra/aws/flink-state apply flink-state.tfplan
+terraform -chdir=infra/aws/flink-state output -json flink_state_uris
+```
+
+In the AWS Flink deployment, enable the Hadoop S3 plugin and map the output URIs to `execution.checkpointing.dir`, `execution.checkpointing.savepoint-dir`, and `high-availability.storageDir`. Set `s3a.endpoint.region` to the bucket Region and use the standard AWS endpoints and the workload role's credentials. [Flink S3 filesystem](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/filesystems/s3/)
+
+Verify the Terraform configuration and policy structure with a mocked AWS provider. Use the LocalStack drills above to verify Flink recovery and the resulting incident rows.
+
+```sh
+terraform -chdir=infra/aws/flink-state init -backend=false -lockfile=readonly
+terraform -chdir=infra/aws/flink-state validate
+terraform -chdir=infra/aws/flink-state test
+```
+
 ## Rescale an existing deployment with a savepoint
 
 Use the same Compose project, Kafka topic, consumer group, PostgreSQL database, and Flink image throughout this cutover. Copy the running job ID from the Flink dashboard. Read the topic and group from its running JobManager while it is still up, then keep using the same shell.
